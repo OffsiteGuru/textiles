@@ -1,0 +1,9 @@
+textiles
+Copyright 2026 Peonist, LLC and the textiles contributors
+
+This repository is licensed under the Apache License, Version 2.0 (see
+LICENSE). Each program folder records its authors, and any third-party
+files it carries with their sources and licenses, in its provenance.json.
+
+halogen and Peonist are trademarks of Peonist, LLC. This repository's
+license grants no rights in them.

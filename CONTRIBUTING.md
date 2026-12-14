@@ -1,0 +1,96 @@
+# Contributing to textiles
+
+Thank you for bringing a program. This page says what a submission holds
+and the rules it must meet.
+
+## License, in one paragraph
+
+By opening a pull request, you license your submission under Apache-2.0,
+the license of this repository, and you confirm you have the right to. You
+keep the copyright. That is all a program needs to ship inside halogen,
+with credit to you in halogen's notices. If your employer may own what you
+write, get its OK before you submit.
+
+## What a submission holds
+
+One pull request adds or updates one program folder:
+
+```
+programs/<author>/<program>/
+  model.json         the Loom package card
+  program/*.loom     the program source
+  provenance.json    see below
+  README.md          optional: what it is, how fast, what you tried
+```
+
+`<author>` is your GitHub handle. `<program>` is lowercase letters, digits
+and hyphens. Set the card's `model.id` to `<author>/<program>`.
+
+The program must open in halogen as a Loom package (mount the folder as
+`HALOGEN_CHECKPOINT`, see the [README](README.md)), built for the Loom
+version in the current halogen image.
+
+## provenance.json
+
+Every program folder carries one. The checks read it.
+
+```json
+{
+  "schema": 1,
+  "program": "<author>/<program>",
+  "authors": [{"github": "<handle>", "name": "optional"}],
+  "license": "Apache-2.0",
+  "derived_from": [],
+  "weights": [
+    {"repository": "<org>/<model>", "revision": "<commit sha>", "license": "<the model's license>"}
+  ],
+  "third_party_files": [],
+  "loom_version": "<the Loom version you built for>",
+  "tested_with": "halogen-flash-server <version>"
+}
+```
+
+- **license** is always `Apache-2.0`: the license of the work you wrote.
+- **derived_from** lists every program, package or code you started from:
+  `{"source": "<url>", "revision": "<commit or version>", "license": "<SPDX id>"}`.
+  Empty means the work is your own from scratch.
+- **weights** names each checkpoint the program loads, pinned to a commit.
+- **third_party_files** lists every file in the folder you did not write,
+  such as a model's `tokenizer.json`:
+  `{"path": "tokenizer.json", "source": "<url>", "license": "<license>"}`.
+
+## The rules
+
+1. **No weights in the repository.** No `.gguf`, `.safetensors`, `.irpa`,
+   `.hgn`, `.bin`, `.pt`, `.pth`, `.ckpt` or `.onnx` files. Name weights by
+   their upstream origin, pinned to a revision.
+2. **Only permissive sources.** You may start from work under Apache-2.0
+   (with or without the LLVM exception), MIT, BSD-2-Clause, BSD-3-Clause or
+   ISC, keeping its copyright notices. Not from GPL, LGPL, AGPL or other
+   copyleft code, and not from a package or repository that states no
+   license at all: with no license, nobody but its author may reuse it.
+3. **Declare every file you did not write** in `third_party_files`. A
+   model's tokenizer is under the model's license; include it only if that
+   license allows redistribution.
+4. **Agents are welcome; you answer for what they write.** A submission
+   made with a coding agent is held to the same rules, and your license
+   and your confirmation cover all of it. Do not submit code an agent copied from a
+   source you cannot name.
+5. **Do not use the halogen name for your program.** "Runs on halogen" is
+   fine; a program called "halogen-something" is not. See halogen's
+   trademark policy.
+
+## Before you open the pull request
+
+```
+bash tools/check.sh
+```
+
+It must pass. It needs `bash` and `jq`. The same check runs on every pull
+request.
+
+## Review
+
+A maintainer reviews every pull request, reads the provenance, may run the
+program on halogen, and may ask for changes. Merging is not a promise that a
+program ships in a halogen release; that is decided separately.

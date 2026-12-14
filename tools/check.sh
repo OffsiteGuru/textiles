@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Checks every program folder against CONTRIBUTING.md. Needs bash and jq.
+# Usage: bash tools/check.sh [repo root]   (default: the repo this script is in)
+set -u
+
+root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+cd "$root" || exit 2
+command -v jq >/dev/null || { echo "check: jq is required" >&2; exit 2; }
+
+errors=0
+fail() { echo "check: $1: $2"; errors=$((errors + 1)); }
+
+# 1. No weights anywhere in the tree.
+while IFS= read -r -d '' f; do
+  fail "${f#./}" "weights are never committed; name them by upstream origin in model.json"
+done < <(find . -path ./.git -prune -o -type f \( \
+  -iname '*.gguf' -o -iname '*.safetensors' -o -iname '*.irpa' -o -iname '*.hgn' \
+  -o -iname '*.bin' -o -iname '*.pt' -o -iname '*.pth' -o -iname '*.ckpt' -o -iname '*.onnx' \
+  \) -print0)
+
+# 2. No symlinks under programs/ (a link can reach outside the folder).
+while IFS= read -r -d '' f; do
+  fail "$f" "symlinks are not allowed"
+done < <(find programs -type l -print0 2>/dev/null)
+
+# 3. Nothing but README.md directly in programs/; nothing but folders in programs/<author>/;
+#    model.json only at programs/<author>/<program>/model.json.
+while IFS= read -r -d '' f; do
+  [ "$f" = "programs/README.md" ] || fail "$f" "a file must live in programs/<author>/<program>/"
+done < <(find programs -mindepth 1 -maxdepth 2 -type f -print0 2>/dev/null)
+while IFS= read -r -d '' f; do
+  fail "$f" "model.json belongs at programs/<author>/<program>/model.json"
+done < <(find programs -mindepth 4 -type f -name model.json -print0 2>/dev/null)
+
+provenance_filter='
+def str: type == "string" and length > 0;
+def f(k): if type == "object" then .[k] else null end;
+def allowed: ["Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC"];
+if type != "object" then "provenance.json must be a JSON object" else
+[
+  (if .schema != 1 then "schema must be 1" else empty end),
+  (if .program != $id then "program must be \"\($id)\"" else empty end),
+  (if .license != "Apache-2.0" then "license must be \"Apache-2.0\"" else empty end),
+  (if (.authors | type) != "array" or (.authors | length) == 0 then "authors must list at least one author"
+   else (.authors[] | select((f("github") | str) | not) | "each author needs a github handle") end),
+  (if (.derived_from | type) != "array" then "derived_from must be an array (empty for original work)"
+   else (.derived_from[] |
+     if ((f("source") | str) and (f("revision") | str) and (f("license") | str)) | not
+       then "each derived_from entry needs source, revision and license"
+     elif (.license as $l | allowed | index($l)) == null
+       then "derived_from license \"\(.license)\" is not allowed (see CONTRIBUTING.md rule 2)"
+     else empty end) end),
+  (if (.weights | type) != "array" then "weights must be an array"
+   else (.weights[] |
+     if ((f("repository") | str) and (f("revision") | str) and (f("license") | str)) | not
+       then "each weights entry needs repository, revision and license"
+     elif (.revision | test("^[0-9a-f]{40}$") | not)
+       then "weights revision for \(.repository) must be a 40-character commit sha"
+     else empty end) end),
+  (if (.third_party_files | type) != "array" then "third_party_files must be an array"
+   else (.third_party_files[] |
+     select(((f("path") | str) and (f("source") | str) and (f("license") | str)) | not) |
+     "each third_party_files entry needs path, source and license") end),
+  (if (.loom_version | str) | not then "loom_version is required" else empty end),
+  (if (.tested_with | str) | not then "tested_with is required" else empty end)
+] | unique | .[] end'
+
+# 4. Each program folder.
+programs=0
+while IFS= read -r -d '' dir; do
+  programs=$((programs + 1))
+  author=$(basename "$(dirname "$dir")")
+  program=$(basename "$dir")
+  id="$author/$program"
+
+  printf '%s' "$author" | grep -Eq '^[A-Za-z0-9-]+$' || fail "$dir" "author folder must be a GitHub handle"
+  printf '%s' "$program" | grep -Eq '^[a-z0-9][a-z0-9-]*$' || fail "$dir" "program folder must be lowercase letters, digits and hyphens"
+
+  card="$dir/model.json"
+  if [ ! -f "$card" ]; then
+    fail "$dir" "missing model.json"
+  elif ! jq empty "$card" 2>/dev/null; then
+    fail "$card" "not valid JSON"
+  else
+    card_id=$(jq -r 'if type == "object" and (.model | type) == "object" then (.model.id // "") else "" end' "$card")
+    [ "$card_id" = "$id" ] || fail "$card" "model.id must be \"$id\" (found \"$card_id\")"
+  fi
+
+  prov="$dir/provenance.json"
+  if [ ! -f "$prov" ]; then
+    fail "$dir" "missing provenance.json"
+  elif ! jq empty "$prov" 2>/dev/null; then
+    fail "$prov" "not valid JSON"
+  else
+    while IFS= read -r msg; do
+      [ -n "$msg" ] && fail "$prov" "$msg"
+    done < <(jq -r --arg id "$id" "$provenance_filter" "$prov")
+    while IFS= read -r p; do
+      case "$p" in
+        /*|..|../*|*/../*|*/..) fail "$prov" "third_party_files path \"$p\" must stay inside the folder" ;;
+        *) [ -f "$dir/$p" ] || fail "$prov" "third_party_files path \"$p\" does not exist" ;;
+      esac
+    done < <(jq -r '(.third_party_files? // []) | if type == "array" then .[] else empty end
+                    | if type == "object" then (.path // empty) else empty end
+                    | select(type == "string" and length > 0)' "$prov" 2>/dev/null)
+  fi
+done < <(find programs -mindepth 2 -maxdepth 2 -type d -print0 2>/dev/null)
+
+if [ "$errors" -gt 0 ]; then
+  echo "check: FAILED, $errors problem(s) in $programs program(s)"
+  exit 1
+fi
+echo "check: OK, $programs program(s)"

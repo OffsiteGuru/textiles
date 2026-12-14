@@ -1,0 +1,6 @@
+# The license and the checks change only with the owner's review.
+/LICENSE                @wenis
+/NOTICE                 @wenis
+/CONTRIBUTING.md        @wenis
+/.github/               @wenis
+/tools/check.sh         @wenis

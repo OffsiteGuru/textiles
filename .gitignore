@@ -1,0 +1,18 @@
+# Weights are never committed: name them by upstream origin in model.json.
+*.gguf
+*.safetensors
+*.irpa
+*.hgn
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.onnx
+
+# Local build and editor files
+.DS_Store
+*.swp
+*~
+.idea/
+.vscode/
+__pycache__/
