@@ -75,7 +75,8 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   %carry_stride = scalar.constant 86577152 : i64
   %residual_bytes = scalar.muli %maximum, %hidden_row : i64
   %span_floor = scalar.muli %span_capacity, %c4_i64 : i64
-  %ctx_bytes = scalar.constant 57344 : i64
+  %ctx_one = scalar.constant 57344 : i64
+  %ctx_bytes = scalar.muli %span_capacity, %ctx_one : i64
   %extended = scalar.addi %residual_bytes, %ctx_bytes : i64
   %feedback_bytes = scalar.maxui %extended, %span_floor : i64
   %header_bytes = scalar.constant 16 : i64

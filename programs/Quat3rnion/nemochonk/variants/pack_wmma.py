@@ -1,53 +1,34 @@
-"""Build or verify the WMMA W2 sidecar (`parameter/ppw2.safetensors`); never replace a weight file."""
+"""Convert or verify in-place coalesced MXFP4 MoE expert weights (w1/w2) for a 31-file package.
+
+When building from the public checkpoint with ``packing/prep.py``, routed-expert
+``w1`` and ``w2`` weights and scales are already written in the coalesced
+``[512, ntiles, kblocks, 128, elem]`` layout inside ``layers_*.safetensors`` and
+``mtp.safetensors`` (no ``ppw2.safetensors`` sidecar is needed).
+
+Use this tool only to migrate an older prebuilt ``parameter/`` directory whose
+``experts.ALL.w{1,2}`` tensors are still in raw ``[512, N, K]`` order, or with
+``--verify-only`` to validate E8M0 scale ranges across all 29 MoE layers.
+"""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
 import re
-import shutil
-import tempfile
+import time
 
 import numpy as np
 
-SIDECAR = "parameter/ppw2.safetensors"
-LAYERS = (
-    5,
-    7,
-    9,
-    12,
-    14,
-    16,
-    18,
-    21,
-    23,
-    25,
-    27,
-    30,
-    32,
-    34,
-    36,
-    39,
-    41,
-    43,
-    45,
-    48,
-    50,
-    52,
-    54,
-    57,
-    59,
-    61,
-    64,
-    66,
+TRUNK_LAYERS = (
+    5, 7, 9, 12, 14, 16, 18, 21, 23, 25, 27, 30, 32, 34,
+    36, 39, 41, 43, 45, 48, 50, 52, 54, 57, 59, 61, 64, 66,
 )
-
 SHAPES = {1: (4096, 768), 2: (768, 4096)}
-# Measured trunk E8M0 extrema. Only this model's range is qualified.
-# Check W1 as well: the raw W1 prompt path uses the BF16 LUT too.
-SCALE_RANGE = {1: (61, 124), 2: (90, 125)}
-KEY = re.compile(r"layers\.(\d+)\.experts\.ALL\.w([12])\.weight(_scale)?")
+# Measured E8M0 extrema (covers all 28 trunk layers + MTP layer 0).
+SCALE_RANGE = {1: (61, 125), 2: (90, 126)}
+KEY_RE = re.compile(r"(?:layers\.(\d+)|mtp_layers\.0)\.experts\.ALL\.w([12])\.weight(_scale)?$")
 
 
 @dataclass(frozen=True)
@@ -83,20 +64,26 @@ def header(path):
         n = int.from_bytes(f.read(8), "little")
         if not 0 < n <= 100_000_000:
             raise ValueError(f"Invalid header: {path}")
-        table = json.loads(f.read(n), object_pairs_hook=_unique)
-    return 8 + n, table
+        raw = f.read(n)
+        table = json.loads(raw, object_pairs_hook=_unique)
+    return 8 + n, raw, table
 
 
-def records(directory, layers=LAYERS, experts=512):
-    """Keep source file/key order: it is part of the existing ppw2 file format."""
+def records(param_dir, experts=512):
     index = {}
-    for path in sorted(directory.glob("layers_*.safetensors")):
-        start, items = header(path)
+    candidates = sorted(param_dir.glob("layers_*.safetensors"))
+    mtp = param_dir / "mtp.safetensors"
+    if mtp.is_file():
+        candidates.append(mtp)
+    for path in candidates:
+        start, _raw, items = header(path)
         for key, d in items.items():
-            m = KEY.fullmatch(key)
+            if key == "__metadata__":
+                continue
+            m = KEY_RE.fullmatch(key)
             if not m:
                 continue
-            stage, scale = int(m[2]), bool(m[3])
+            stage, scale = int(m.group(2)), bool(m.group(3))
             n, k = SHAPES[stage]
             width = k // (32 if scale else 2)
             a, b = d["data_offsets"]
@@ -111,7 +98,11 @@ def records(directory, layers=LAYERS, experts=512):
                 raise ValueError(f"Invalid or duplicate MXFP4 tensor: {key}")
             index[key] = Tensor(path, start + a, b - a, stage, scale)
     expected = {
-        f"layers.{l}.experts.ALL.w{j}.weight{s}" for l in layers for j in (1, 2) for s in ("", "_scale")
+        f"layers.{l}.experts.ALL.w{j}.weight{s}"
+        for l in TRUNK_LAYERS for j in (1, 2) for s in ("", "_scale")
+    } | {
+        f"mtp_layers.0.experts.ALL.w{j}.weight{s}"
+        for j in (1, 2) for s in ("", "_scale")
     }
     if index.keys() != expected:
         raise ValueError(f"Missing/unexpected weights: {index.keys() ^ expected}")
@@ -128,78 +119,94 @@ def validate_scales(index):
                     raise ValueError(f"{key}: E8M0 range {low}..{high} outside {lo}..{hi}")
 
 
-def descriptor(index):
-    table = {}
-    pos = 0
-    for key, tensor in index.items():
-        if tensor.stage == 2:
-            length = tensor.length
-            table["ppw2." + key] = {"dtype": "U8", "shape": [length], "data_offsets": [pos, pos + length]}
-            pos += length
-    return table, pos
+def _repack_file(src: Path, dst: Path) -> tuple[str, int, float]:
+    t0 = time.monotonic()
+    data_start, hraw, table = header(src)
+    targets = []
+    for k, v in table.items():
+        if k == "__metadata__":
+            continue
+        m = KEY_RE.fullmatch(k)
+        if m:
+            a, b = v["data_offsets"]
+            targets.append((a, b, k, int(m.group(2)), bool(m.group(3))))
+    if not targets:
+        if src != dst:
+            os.link(src, dst)
+        return (src.name, 0, time.monotonic() - t0)
+
+    targets.sort()
+    file_size = src.stat().st_size
+    tmp = dst.with_suffix(".safetensors.tmp")
+    with src.open("rb") as fin, tmp.open("wb") as fout:
+        fout.write(len(hraw).to_bytes(8, "little"))
+        fout.write(hraw)
+        cur = 0
+        for a, b, k, stage, is_scale in targets:
+            if a > cur:
+                fin.seek(data_start + cur)
+                rem = a - cur
+                while rem > 0:
+                    chunk = fin.read(min(rem, 16 * 1024 * 1024))
+                    if not chunk:
+                        raise EOFError(src)
+                    fout.write(chunk)
+                    rem -= len(chunk)
+            fin.seek(data_start + a)
+            ntiles, kblocks, elem = (
+                ((32, 6, 4) if is_scale else (32, 24, 16))
+                if stage == 1
+                else ((6, 32, 4) if is_scale else (6, 128, 16))
+            )
+            exp_stride = ntiles * 128 * kblocks * elem
+            if b - a != 512 * exp_stride:
+                raise ValueError(f"{k}: length {b - a} != {512 * exp_stride}")
+            for _ in range(0, 512, 16):
+                raw = fin.read(16 * exp_stride)
+                if len(raw) != 16 * exp_stride:
+                    raise EOFError(f"{src}:{k}")
+                arr = np.frombuffer(raw, dtype=np.uint8).reshape(16, ntiles, 128, kblocks, elem)
+                out = np.ascontiguousarray(arr.swapaxes(2, 3))
+                fout.write(memoryview(out).cast("B"))
+            cur = b
+        total_data = file_size - data_start
+        if cur < total_data:
+            fin.seek(data_start + cur)
+            rem = total_data - cur
+            while rem > 0:
+                chunk = fin.read(min(rem, 16 * 1024 * 1024))
+                if not chunk:
+                    raise EOFError(src)
+                fout.write(chunk)
+                rem -= len(chunk)
+    if tmp.stat().st_size != file_size:
+        tmp.unlink(missing_ok=True)
+        raise ValueError(f"Size mismatch repacking {src}")
+    os.replace(tmp, dst)
+    return (src.name, len(targets), time.monotonic() - t0)
 
 
-def transpose(x, scale):
-    # [expert, N128, column, K strip, bytes] -> [expert, N128, K strip, column, bytes].
-    # A code vector spans K32; a scale dword spans four consecutive K32s.
-    blocks, size = (32, 4) if scale else (128, 16)
-    return x.reshape(-1, 6, 128, blocks, size).swapaxes(2, 3).copy()
-
-
-def _verify(index, path):
-    start, table = header(path)
-    expected, total = descriptor(index)
-    if table != expected or path.stat().st_size != start + total:
-        raise ValueError("Bad W2 sidecar header or length")
-    with path.open("rb") as f:
-        for name, d in table.items():
-            tensor = index[name.removeprefix("ppw2.")]
-            f.seek(start + d["data_offsets"][0])
-            for i, x in enumerate(tensor.chunks()):
-                buf = np.frombuffer(f.read(x.size), "u1")
-                if tensor.scale:
-                    original = buf.reshape(-1, 6, 32, 128, 4).transpose(0, 1, 3, 2, 4)
-                else:
-                    original = buf.reshape(-1, 6, 128, 128, 16).transpose(0, 1, 3, 2, 4)
-                if not np.array_equal(original.ravel(), x):
-                    raise ValueError(f"Bit mismatch: {name}, first expert in chunk {8 * i}")
-
-
-def write(index, dest):
-    if os.path.lexists(dest):
-        raise FileExistsError(dest)
+def pack(package: Path, verify_only: bool = False):
+    param_dir = package / "parameter"
+    index = records(param_dir)
     validate_scales(index)
-    table, total = descriptor(index)
-    h = json.dumps(table, separators=(",", ":")).encode()
-    h += b" " * ((-len(h) - 8) % 256)
-    if shutil.disk_usage(dest.parent).free < total + len(h) + 8:
-        raise OSError("Insufficient space for W2 sidecar")
-    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
-        path = Path(tmp) / dest.name
-        with path.open("xb") as out:
-            out.write(len(h).to_bytes(8, "little") + h)
-            for name in table:
-                tensor = index[name.removeprefix("ppw2.")]
-                for block in tensor.chunks():
-                    out.write(memoryview(transpose(block, tensor.scale)).cast("B"))
-        _verify(index, path)
-        os.link(path, dest)
-
-
-def pack(package, verify_only=False):
-    package = Path(package)
-    dest = package / SIDECAR
-    card = json.loads((package / "model.json").read_text())
-    files = card["variants"]["native"]["services"]["chat"]["parameters"]["model"]["files"]
-    if [f for f in files if f["path"] == SIDECAR] != [{"path": SIDECAR, "format": "safetensors"}]:
-        raise ValueError(f"model.json does not declare {SIDECAR}")
-    index = records(dest.parent)
     if verify_only:
-        validate_scales(index)
-        _verify(index, dest)
-    else:
-        write(index, dest)
-    print("Verified 56 W2 tensors:", dest)
+        print(f"Verified 116 MXFP4 MoE tensors (28 trunk + 1 MTP) in {param_dir}")
+        return
+    files = sorted({t.path for t in index.values()})
+    t0 = time.monotonic()
+    total = 0
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for name, cnt, dt in ex.map(lambda p: _repack_file(p, p), files):
+            total += cnt
+            print(f"  repacked {name:24s}: {cnt:2d} tensors in {dt:.2f}s", flush=True)
+    if total != 116:
+        raise ValueError(f"Expected 116 repacked tensors, got {total}")
+    ppw2 = param_dir / "ppw2.safetensors"
+    if ppw2.exists():
+        ppw2.unlink()
+        print(f"Removed obsolete sidecar: {ppw2}")
+    print(f"Repacked {total} MXFP4 MoE tensors in-place in {time.monotonic() - t0:.2f}s")
 
 
 if __name__ == "__main__":

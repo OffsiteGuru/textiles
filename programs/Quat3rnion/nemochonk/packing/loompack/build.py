@@ -33,6 +33,7 @@ DRAFT_PROJECTIONS = (
 )
 
 _LAYM = re.compile(r"^layers\.(\d+)\.")
+_MOE_EXPERT = re.compile(r"^(?:layers\.\d+|mtp_layers\.0)\.experts\.ALL\.w([12])\.weight(_scale)?$")
 _BIND = r'command\.parameter %\w+, "([^"]+)"'
 
 
@@ -52,8 +53,15 @@ def _plan_copy(ckpt, names):
     return entries
 
 
+def _read_moe_packed(ckpt, sources, stage, is_scale):
+    for s in sources:
+        yield numeric.pack_moe_expert(b"".join(ckpt.read(s)), stage, is_scale)
+
+
 def _plan_trunk(ckpt, names):
-    """Plan BF16 trunk entries, regrouping routed experts into ``.experts.ALL``."""
+    """Plan BF16 trunk and MTP entries, regrouping routed experts into
+    ``.experts.ALL`` and packing MXFP4 ``w1``/``w2`` weights and scales
+    in-place into coalesced ``[ntiles, kblocks, 128, elem]`` order."""
     entries = []
     for out_name, sources in checkpoint.group_experts(names):
         if len(sources) == 1:
@@ -64,8 +72,14 @@ def _plan_trunk(ckpt, names):
             for s in sources[1:]:
                 if ckpt.info(s) != (dtype, shape):
                     raise ValueError(f"{out_name}: expert {s} shape/dtype mismatch")
-            entries.append((out_name, dtype, (checkpoint.NUM_EXPERTS,) + shape,
-                            lambda ss=sources: ckpt.read_concat(ss)))
+            m = _MOE_EXPERT.match(out_name)
+            if m:
+                stage, is_scale = int(m.group(1)), bool(m.group(2))
+                entries.append((out_name, dtype, (checkpoint.NUM_EXPERTS,) + shape,
+                                partial(_read_moe_packed, ckpt, sources, stage, is_scale)))
+            else:
+                entries.append((out_name, dtype, (checkpoint.NUM_EXPERTS,) + shape,
+                                lambda ss=sources: ckpt.read_concat(ss)))
     return entries
 
 

@@ -88,8 +88,11 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %limits_ok = scalar.andi %few_shapes, %short_context : i1
   %supported = scalar.andi %mode_ok, %limits_ok : i1
   %one_nemo = scalar.constant 1 : i64
-  %one_row = scalar.cmpi eq, %rows, %one_nemo : i64
-  %chunk_size = scalar.constant 2048 : i64
+  %max_rows = scalar.constant 4 : i64
+  %row_ge1 = scalar.cmpi uge, %rows, %one_nemo : i64
+  %row_le4 = scalar.cmpi ule, %rows, %max_rows : i64
+  %one_row = scalar.andi %row_ge1, %row_le4 : i1
+  %chunk_size = scalar.constant 4096 : i64
   %one_token = scalar.cmpi eq, %prefill, %chunk_size : i64
   %single = scalar.andi %one_row, %one_token : i1
   %cache_min = scalar.constant 512 : i64

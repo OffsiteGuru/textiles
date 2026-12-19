@@ -100,5 +100,5 @@
     }
   ],
   "loom_version": "0.3.0",
-  "tested_with": "halogen-flash-server 0.23.4 (flash_serve-loom and serve_api.py, token mode, gfx1151)"
+  "tested_with": "halogen-flash-server 0.23.4 (flash_serve-loom and serve_api.py, token mode, 1/2/4 concurrent lanes, gfx1151)"
 }

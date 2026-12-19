@@ -24,9 +24,9 @@ refuse to replace existing files.
 
 | Group | Output | Operation |
 | --- | --- | --- |
-| `trunk` | `io` and 12 `layers_*` files | Copy tensors and group each layer's 512 experts in numeric order. |
+| `trunk` | `io` and 12 `layers_*` files | Copy tensors, group each layer's 512 experts in numeric order, and pack MXFP4 `w1`/`w2` weights and scales in-place into coalesced `[ntiles, kblocks, 128, elem]` order. |
 | `index` | `index` | Copy the sparse attention indexer weights. |
-| `mtp` | `mtp` | Copy draft weights and group experts. |
+| `mtp` | `mtp` | Copy draft weights, group experts, and pack MXFP4 `w1`/`w2` weights and scales in-place. |
 | `q4` | `q4_io` and 12 `q4_layers_*` files | Quantize selected BF16 matrices to Q4_0 in blocks of 32. |
 | `n16` | `n16` | Tile BF16 projections without changing their values. |
 | `draftq` | `draftq` | Quantize the draft query, attention output and shared-expert output projections. |

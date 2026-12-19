@@ -11,7 +11,7 @@ from loom.model import ModelCard
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MEASURED = "2f7f2b929274a4407629ca0b8550f610b232f6526c00c326ab232b676fe43bad"
+MEASURED = "876b11ea55a59ff55822b1ec49e00822bbd29f24bef5c53c069a7dcb952f5399"
 
 
 class PackageTests(unittest.TestCase):
@@ -22,10 +22,15 @@ class PackageTests(unittest.TestCase):
             subprocess.run(args, check=True)
             card = (dest / "model.json").read_text()
             selection = ModelCard.parse(card).select(preset="chat")
-            self.assertEqual(json.loads(card)["model"]["id"], "Quat3rnion/nemochonk")
+            parsed = json.loads(card)
+            self.assertEqual(parsed["model"]["id"], "Quat3rnion/nemochonk")
+            exec_cfg = parsed["presets"]["chat"]["execution"]
+            self.assertEqual(exec_cfg["rows"], 4)
+            self.assertEqual(exec_cfg["prefill_capacity"], 4096)
+            self.assertEqual(exec_cfg["draft_depth"], 1)
             weights = [p for p in selection.files if p.startswith("parameter/")]
-            self.assertEqual(len(weights), 32)
-            self.assertIn("parameter/ppw2.safetensors", weights)
+            self.assertEqual(len(weights), 31)
+            self.assertNotIn("parameter/ppw2.safetensors", weights)
             for p in selection.files:
                 if p not in weights:
                     self.assertTrue((dest / p).is_file(), p)

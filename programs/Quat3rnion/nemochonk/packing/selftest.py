@@ -83,6 +83,25 @@ def test_q4_aligned_is_permutation():
         _check(np.array_equal(np.sort(src), np.sort(dst)), f"aligned Q4 (k={k}) is a permutation of source bytes")
 
 
+def test_pack_moe_expert_lossless():
+    rng = np.random.default_rng(42)
+    specs = [
+        (1, False, (4096, 384), (32, 24, 128, 16)),
+        (1, True,  (4096, 24),  (32, 6,  128, 4)),
+        (2, False, (768, 2048), (6,  128, 128, 16)),
+        (2, True,  (768, 128),  (6,  32,  128, 4)),
+    ]
+    for stage, is_scale, raw_shape, packed_shape in specs:
+        src = rng.integers(0, 256, size=raw_shape, dtype=np.uint8)
+        packed = numeric.pack_moe_expert(src.tobytes(), stage, is_scale)
+        _check(len(packed) == src.size,
+               f"pack_moe_expert(w{stage}, scale={is_scale}) preserves byte count")
+        back = (np.frombuffer(packed, dtype=np.uint8)
+                .reshape(packed_shape).swapaxes(1, 2).reshape(raw_shape))
+        _check(np.array_equal(back, src),
+               f"pack_moe_expert(w{stage}, scale={is_scale}) round-trips losslessly")
+
+
 # -- SafeTensors I/O -------------------------------------------------------
 def test_stio_roundtrip(tmp: Path):
     path = tmp / "rt.safetensors"
@@ -440,6 +459,7 @@ def main():
         test_bf16_widen_known_values()
         test_wtile_n16_lossless()
         test_q4_aligned_is_permutation()
+        test_pack_moe_expert_lossless()
         test_stio_roundtrip(tmp)
         test_filters_synthetic()
         test_q4_target_derivation_synthetic()

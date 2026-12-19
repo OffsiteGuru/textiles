@@ -113,3 +113,31 @@ def q4_aligned_pack(raw, n, k):
     if mode == "per_row":
         return np.ascontiguousarray(np.concatenate([c_packed, s_packed], axis=1)).tobytes()
     return np.ascontiguousarray(c_packed).tobytes() + np.ascontiguousarray(s_packed).tobytes()
+
+
+def pack_moe_expert(raw, stage, is_scale):
+    """Repack one MXFP4 routed-expert matrix or scale tensor in-place into the
+    coalesced ``[ntiles, kblocks, 128, elem]`` layout used by the Loom program.
+
+    Lossless byte permutation (identical byte length):
+    * stage 1 weight ``[4096, 384]``  -> ``[32, 24, 128, 16]``
+    * stage 1 scale  ``[4096, 24]``   -> ``[32, 6, 128, 4]``
+    * stage 2 weight ``[768, 2048]``  -> ``[6, 128, 128, 16]``
+    * stage 2 scale  ``[768, 128]``   -> ``[6, 32, 128, 4]``
+    """
+    if stage == 1:
+        ntiles, kblocks, elem = (32, 6, 4) if is_scale else (32, 24, 16)
+    elif stage == 2:
+        ntiles, kblocks, elem = (6, 32, 4) if is_scale else (6, 128, 16)
+    else:
+        raise ValueError(f"stage must be 1 or 2, got {stage}")
+    expected = ntiles * 128 * kblocks * elem
+    arr = np.frombuffer(raw, dtype=np.uint8)
+    if arr.size != expected:
+        raise ValueError(
+            f"pack_moe_expert(stage={stage}, is_scale={is_scale}): "
+            f"expected {expected} bytes, got {arr.size}"
+        )
+    return np.ascontiguousarray(
+        arr.reshape(ntiles, 128, kblocks, elem).swapaxes(1, 2)
+    ).tobytes()

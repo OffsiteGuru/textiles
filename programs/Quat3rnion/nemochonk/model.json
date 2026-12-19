@@ -178,10 +178,6 @@
                 {
                   "path": "parameter/aq.safetensors",
                   "format": "safetensors"
-                },
-                {
-                  "path": "parameter/ppw2.safetensors",
-                  "format": "safetensors"
                 }
               ]
             }
@@ -199,9 +195,9 @@
       "variant": "native",
       "programs": "source",
       "execution": {
-        "rows": 1,
+        "rows": 4,
         "context_capacity": 33792,
-        "prefill_capacity": 2048,
+        "prefill_capacity": 4096,
         "max_tokens": 128,
         "prefix_cache_capacity": 0,
         "session_cache_capacity": 0,

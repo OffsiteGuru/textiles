@@ -3169,7 +3169,10 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
   %seam_length = view.load %seam_packet[0] : view<1xi32> -> i32
   %seam_span = scalar.constant 1025 : i32
   %seam_chunk = scalar.constant 1024 : i32
-  %seam_needed = scalar.cmpi eq, %seam_length, %seam_span : i32
+  %seam_len_eq = scalar.cmpi eq, %seam_length, %seam_span : i32
+  %seam_c1 = scalar.constant 1 : i32
+  %seam_one_sp = scalar.cmpi eq, %first_count, %seam_c1 : i32
+  %seam_needed = scalar.andi %seam_len_eq, %seam_one_sp : i1
   %seam_flag = scalar.extui %seam_needed : i1 to i32
   view.store %seam_flag, %seam_info[1] : i32, view<2xi32>
   scf.if %seam_needed {
