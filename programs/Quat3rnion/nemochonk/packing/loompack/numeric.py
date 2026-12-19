@@ -75,19 +75,41 @@ def wtile_n16(raw_bf16, n, k):
     return np.ascontiguousarray(tile).view("<i2").tobytes()
 
 
+def q4_aligned_layout_spec(k):
+    """Return ``(mode, strips, bps)`` for aligned Q4_0 packing of width ``k``.
+
+    ``k`` must be a multiple of 256.  Multiples of 1024 (4096, 6144, 12288)
+    use per-row codes-then-scales so each row has stride ``k // 32 * 18`` bytes
+    (avoiding 2048B/6144B DRAM channel aliasing on gfx1151).  Non-multiples of
+    1024 (768, 1536, 3072) use global codes-then-scales (identical to the
+    original ``k == 3072`` layout).
+    """
+    if k % 256 != 0:
+        raise ValueError(f"aligned Q4 expects k % 256 == 0, got {k}")
+    nb = k // 32
+    mode = "per_row" if (k >= 4096 and k % 1024 == 0) else "global"
+    if nb % 32 == 0:
+        return mode, 2, 16
+    if nb % 16 == 0:
+        return mode, 2, 8
+    return mode, 1, 8
+
+
 def q4_aligned_pack(raw, n, k):
     """Re-pack Q4_0 bytes of one ``[n, k]`` projection into aligned-pair order.
 
-    ``raw`` is the Q4_0 output of :func:`pack_q` for a ``k == 3072``
-    projection.  The result is a lossless rearrangement (codes first, then
-    scales, in the two-strip-of-16-blocks layout the aligned kernel reads).
+    ``raw`` is the Q4_0 output of :func:`pack_q` for any projection with
+    ``k % 256 == 0``.  The result is a lossless rearrangement of the exact
+    same Q4_0 codes and FP16 scales.  For ``k == 3072``, the output is
+    byte-for-byte identical to the original global-split layout.
     """
-    if k != 3072:
-        raise ValueError(f"aligned Q4 expects k==3072, got {k}")
-    blocks = np.frombuffer(raw, dtype="u1").reshape(n, 3, 2, 16, 18)
-    codes = blocks[..., 2:].reshape(n, 3, 2, 16, 4, 4)
-    out = np.empty(blocks.size, dtype="u1")
-    boundary = n * k // 2
-    out[:boundary].reshape(n, 3, 16, 4, 2, 4)[:] = codes.transpose(0, 1, 3, 4, 2, 5)
-    out[boundary:].reshape(n, 3, 16, 2, 2)[:] = blocks[..., :2].transpose(0, 1, 3, 2, 4)
-    return out.tobytes()
+    mode, strips, bps = q4_aligned_layout_spec(k)
+    nb = k // 32
+    iters = nb // (strips * bps)
+    blocks = np.frombuffer(raw, dtype="u1").reshape(n, iters, strips, bps, 18)
+    codes = blocks[..., 2:].reshape(n, iters, strips, bps, 4, 4)
+    c_packed = np.ascontiguousarray(codes.transpose(0, 1, 3, 4, 2, 5)).reshape(n, -1)
+    s_packed = np.ascontiguousarray(blocks[..., :2].transpose(0, 1, 3, 2, 4)).reshape(n, -1)
+    if mode == "per_row":
+        return np.ascontiguousarray(np.concatenate([c_packed, s_packed], axis=1)).tobytes()
+    return np.ascontiguousarray(c_packed).tobytes() + np.ascontiguousarray(s_packed).tobytes()

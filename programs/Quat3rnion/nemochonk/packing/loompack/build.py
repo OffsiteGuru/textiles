@@ -181,12 +181,16 @@ def _draftq_source(ckpt, name, n, k):
 
 
 def _aq_source(ckpt, name, n, k):
-    """Yield one large projection's aligned Q4 bytes: every code first, then
-    every scale, reading and repacking ``ROW_BLOCK`` rows at a time.  Only the
-    (small) scale half is buffered; the code half streams straight to disk."""
+    """Yield one projection's aligned Q4 bytes, reading and repacking
+    ``ROW_BLOCK`` rows at a time.
+
+    For ``global`` layouts (``k % 1024 != 0``, e.g. 768, 1536, 3072), codes
+    stream first and scales follow at the end.  For ``per_row`` layouts
+    (``k % 1024 == 0``, e.g. 4096, 6144, 12288), each row is self-contained
+    and streams straight to disk.
+    """
     _require_bf16(ckpt, name)
-    if k != 3072:
-        raise ValueError(f"{name}: aligned Q4 needs K==3072, got {k}")
+    mode, _, _ = numeric.q4_aligned_layout_spec(k)
     stride = k * _BF16_ITEM
     scales = bytearray()
     for start in range(0, n, ROW_BLOCK):
@@ -194,10 +198,14 @@ def _aq_source(ckpt, name, n, k):
         raw = b"".join(ckpt.read_span(name, start * stride, (start + rows) * stride))
         aligned = numeric.q4_aligned_pack(
             numeric.quantize_bf16(raw, rows, k, 4).tobytes(), rows, k)
-        cut = rows * k // 2
-        yield aligned[:cut]
-        scales += aligned[cut:]
-    yield bytes(scales)
+        if mode == "per_row":
+            yield aligned
+        else:
+            cut = rows * k // 2
+            yield aligned[:cut]
+            scales += aligned[cut:]
+    if mode == "global":
+        yield bytes(scales)
 
 
 def build_q4(ckpt, param_dir, llm_src, force=False):

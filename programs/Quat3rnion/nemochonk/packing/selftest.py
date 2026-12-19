@@ -71,14 +71,16 @@ def test_wtile_n16_lossless():
 
 
 def test_q4_aligned_is_permutation():
-    n, k = 8, 3072
-    x = np.random.default_rng(0).normal(size=(n, k)).astype(np.float32)
-    q = numeric.pack_q(x, 4)
-    aligned = numeric.q4_aligned_pack(q.tobytes(), n, k)
-    _check(len(aligned) == q.size, "aligned Q4 preserves byte count")
-    src = np.frombuffer(q.tobytes(), dtype=np.uint8)
-    dst = np.frombuffer(aligned, dtype=np.uint8)
-    _check(np.array_equal(np.sort(src), np.sort(dst)), "aligned Q4 is a permutation of the source bytes")
+    rng = np.random.default_rng(0)
+    for k in (768, 1536, 3072, 4096, 6144, 12288):
+        n = 8
+        x = rng.normal(size=(n, k)).astype(np.float32)
+        q = numeric.pack_q(x, 4)
+        aligned = numeric.q4_aligned_pack(q.tobytes(), n, k)
+        _check(len(aligned) == q.size, f"aligned Q4 (k={k}) preserves byte count")
+        src = np.frombuffer(q.tobytes(), dtype=np.uint8)
+        dst = np.frombuffer(aligned, dtype=np.uint8)
+        _check(np.array_equal(np.sort(src), np.sort(dst)), f"aligned Q4 (k={k}) is a permutation of source bytes")
 
 
 # -- SafeTensors I/O -------------------------------------------------------
@@ -408,6 +410,27 @@ def test_row_block_streaming_matches_whole_tensor(tmp: Path):
     aq = _read_file(out / "aq.safetensors")[f"aq.q4.{name}"]
     _check(aq == numeric.q4_aligned_pack(whole.tobytes(), n, k),
            "row-blocked aligned Q4 output equals whole-tensor aligned output")
+
+    # Also verify per_row aligned streaming (k=4096) matches whole-tensor packing
+    name2 = "layers.3.attention.wo.weight"
+    n2, k2 = 24, 4096
+    ckdir2 = tmp / "rb-ckpt-4096"
+    ckdir2.mkdir()
+    _make_binding_checkpoint(ckdir2, {name2: ("BF16", (n2, k2), "rand")})
+    whole2 = numeric.quantize_bf16(
+        b"".join(checkpoint.Checkpoint(ckdir2, verify_edits=False).read(name2)),
+        n2, k2, 4)
+    out2 = tmp / "rb-out-4096"
+    out2.mkdir()
+    saved, build.ROW_BLOCK = build.ROW_BLOCK, 7
+    try:
+        with checkpoint.Checkpoint(ckdir2, verify_edits=False) as ckpt2:
+            build.build_aq(ckpt2, out2, _bind(f"aq.q4.{name2}"))
+    finally:
+        build.ROW_BLOCK = saved
+    aq2 = _read_file(out2 / "aq.safetensors")[f"aq.q4.{name2}"]
+    _check(aq2 == numeric.q4_aligned_pack(whole2.tobytes(), n2, k2),
+           "row-blocked per_row aligned Q4 (k=4096) equals whole-tensor aligned output")
 
 
 def main():

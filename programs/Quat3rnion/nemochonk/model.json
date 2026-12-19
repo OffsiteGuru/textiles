@@ -178,6 +178,10 @@
                 {
                   "path": "parameter/aq.safetensors",
                   "format": "safetensors"
+                },
+                {
+                  "path": "parameter/ppw2.safetensors",
+                  "format": "safetensors"
                 }
               ]
             }

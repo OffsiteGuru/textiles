@@ -1,4 +1,4 @@
-"""Build or verify the experimental W2 sidecar; never replace a weight file."""
+"""Build or verify the WMMA W2 sidecar (`parameter/ppw2.safetensors`); never replace a weight file."""
 
 import argparse
 from dataclasses import dataclass
@@ -11,7 +11,37 @@ import tempfile
 
 import numpy as np
 
-from wmma_prefill import LAYERS, SIDECAR
+SIDECAR = "parameter/ppw2.safetensors"
+LAYERS = (
+    5,
+    7,
+    9,
+    12,
+    14,
+    16,
+    18,
+    21,
+    23,
+    25,
+    27,
+    30,
+    32,
+    34,
+    36,
+    39,
+    41,
+    43,
+    45,
+    48,
+    50,
+    52,
+    54,
+    57,
+    59,
+    61,
+    64,
+    66,
+)
 
 SHAPES = {1: (4096, 768), 2: (768, 4096)}
 # Measured trunk E8M0 extrema. Only this model's range is qualified.
@@ -162,7 +192,7 @@ def pack(package, verify_only=False):
     card = json.loads((package / "model.json").read_text())
     files = card["variants"]["native"]["services"]["chat"]["parameters"]["model"]["files"]
     if [f for f in files if f["path"] == SIDECAR] != [{"path": SIDECAR, "format": "safetensors"}]:
-        raise ValueError("Build with --experimental-wmma first")
+        raise ValueError(f"model.json does not declare {SIDECAR}")
     index = records(dest.parent)
     if verify_only:
         validate_scales(index)

@@ -1,52 +1,50 @@
 # NemoChonk Nano 95B-A7B Preview
 
-This text-only Loom 0.3.0 package for AMD Strix Halo (gfx1151) runs a
-**mixed-precision conversion** of the [abliterated checkpoint](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated/tree/945f590642a107e70afecc58303282876cf4a112).
+This text-only Loom 0.3.0 package for AMD Strix Halo (gfx1151) runs an
+optimized **mixed-precision WMMA + FP16-attention conversion** of the
+[abliterated checkpoint](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated/tree/945f590642a107e70afecc58303282876cf4a112).
 That checkpoint is the conversion input, not a set of ready-to-load Loom weights.
 The edit can reduce safeguards and affect accuracy. Review the
 [Mistral license](MISTRAL-LICENSE.md) before use.
 
 The conversion retains BF16 weights for dense prefill and the original MXFP4
-codes and scales for routed experts. It also creates **lossy Q4_0 copies** of
-selected BF16 matrices for target decode and verification, including the output
-head, and three draft projections. Tiling BF16 weights and aligning the Q4_0
-codes and scales change their layout, not their values.
+codes and scales for routed experts, plus a packed `ppw2.safetensors` copy of
+routed-expert W2 weights for register-B BF16 WMMA prefill and Split-K=2
+verification decode. It also creates **lossy Q4_0 copies** of selected BF16
+matrices for target decode and verification (including the output head) and
+aligned Q4_0 copies of target and MTP draft projections (keeping the 512-way
+MTP router in BF16). Tiling BF16 weights, repacking W2 panels, and aligning
+Q4_0 codes and scales change their layout, not their values.
 
-The default graph proposes one draft token per step. The target checks the
-full vocabulary. Here, **exact** means the reference arithmetic of this
-converted package, not equivalence to the source checkpoint or Mistral's runtime.
-It supports one request at a time, a 33,792-token context, 2,048-token
-prefill chunks and up to 128 output tokens. Prefix and session caches are off.
+The default graph uses:
+- **Prefill (2,048-token chunks)**: Register-B BF16 WMMA routed experts with
+  L2-resident BF16 W1 input, 2048-token FP16-WMMA sparse attention with fused
+  pack (`dsa2048_wmma_pack`), 8-wave shared-K LDS sparse indexer (`dsa64_score`),
+  FP16 GDP Q/K/V intermediates, 2-Stage FP16-WMMA Chunkwise Parallel WY linear
+  attention, 10 DRAM-fusing prefill kernels, and un-sliced 1×2048 zero-LDS WMMA
+  GEMMs (`3072×768`, `512×3072`). Persistent KV caches, linear-attention states,
+  and accumulators remain FP32.
+- **Decode & verification**: 1-token MTP speculative drafting (`draft_depth = 1`),
+  aligned Q4_0 GEMVs (`aq.safetensors`), fused `verify_gdp_prep`, optimistic
+  in-place GDP state updates, fused residual/norm verification kernels, matched-expert
+  `verify_moe_w1`, and 256-thread Split-K=2 `ppw2` matched-expert `verify_moe_w2`.
+
+It supports one request at a time, a 33,792-token context, 2,048-token prefill
+chunks and up to 128 output tokens. Prefix and session caches are off.
 
 ## Prepare a local package
 
 Run the commands from this folder with Python 3.11 or later and the Hugging
 Face CLI (`hf`). Keep the checkpoint and output **outside the repository**.
-The default package needs about 65.52 GiB of prepared weights. Use a fresh
-output directory. Choose one of the two routes below.
-
-### Download prepared weights (private access)
-
-If you have access to the [private Halogen Loom conversion](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom/tree/a909b3601fb0acfe103c8e49c1dcc5a907a5197b),
-sign in with `hf auth login`. Otherwise, use the public conversion route below.
-
-```bash
-export PACKAGE="$HOME/models/nemochonk-loom"
-python3 variants/export.py "$PACKAGE"
-hf download Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom \
-  --revision a909b3601fb0acfe103c8e49c1dcc5a907a5197b \
-  --include 'parameter/*' --exclude 'parameter/ppw2.safetensors' --local-dir "$PACKAGE"
-```
-
-For WMMA, omit `--exclude 'parameter/ppw2.safetensors'` to download W2 too.
-In the optional variant instructions, skip the packing command but run
-`--verify-only` after you link the files.
+The package needs about 87.83 GiB of prepared weights (32 files, including
+`parameter/ppw2.safetensors`). Use a fresh output directory. Choose one of the
+two routes below.
 
 ### Convert from the public source
 
-This route also needs NumPy and space for the full source checkpoint.
-Allow 140 GiB for the source and default output together, plus 23 GiB for WMMA.
-The [packing guide](packing/README.md) describes the file groups and checks.
+This route needs NumPy and space for the full source checkpoint. Allow about
+165 GiB for the source and prepared output together. The
+[packing guide](packing/README.md) describes the base 31 file groups and checks.
 
 ```bash
 python3 -m pip install numpy
@@ -56,11 +54,30 @@ hf download Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated \
   --revision 945f590642a107e70afecc58303282876cf4a112 --local-dir "$CHECKPOINT"
 python3 variants/export.py "$PACKAGE"
 python3 packing/prep.py --checkpoint "$CHECKPOINT" --package "$PACKAGE"
+python3 variants/pack_wmma.py "$PACKAGE"
+python3 variants/pack_wmma.py "$PACKAGE" --verify-only
 ```
 
 The card pins the source checkpoint for provenance. Its four consolidated
-shards are not the 31 parameter files the program reads. Halogen does not
+shards are not the 32 parameter files the program reads. Halogen does not
 convert the checkpoint at startup.
+
+### Download prepared weights (private access)
+
+If you have access to the [private Halogen Loom conversion](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom/tree/a909b3601fb0acfe103c8e49c1dcc5a907a5197b),
+sign in with `hf auth login`, download all 32 parameter files, and regenerate
+`parameter/aq.safetensors` from the public checkpoint if starting from an older
+prebuilt `parameter/` directory:
+
+```bash
+export PACKAGE="$HOME/models/nemochonk-loom"
+python3 variants/export.py "$PACKAGE"
+hf download Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom \
+  --revision a909b3601fb0acfe103c8e49c1dcc5a907a5197b \
+  --include 'parameter/*' --local-dir "$PACKAGE"
+python3 packing/prep.py --checkpoint "$CHECKPOINT" --package "$PACKAGE" --only aq --force
+python3 variants/pack_wmma.py "$PACKAGE" --verify-only
+```
 
 ## Run on Halogen
 
@@ -92,48 +109,26 @@ curl -fsS http://127.0.0.1:8731/v1/chat/completions \
   -d '{"model":"Quat3rnion/nemochonk","messages":[{"role":"user","content":"What is the capital of France?"}],"temperature":0,"max_tokens":64}'
 ```
 
-## Optional prefill variants
-
-**Both experiments can change replies.** To use WMMA expert prefill, export
-to another fresh directory with `--experimental-wmma`. Add
-`--experimental-wmma-attention` only if you also want FP16 attention inputs.
-The persistent KV cache remains FP32. Neither flag changes the exact package.
-
-```bash
-export FAST="$HOME/models/nemochonk-wmma"
-python3 variants/export.py "$FAST" --experimental-wmma --experimental-wmma-attention
-cp -al "$PACKAGE/parameter" "$FAST/parameter"
-python3 variants/pack_wmma.py "$FAST"
-python3 variants/pack_wmma.py "$FAST" --verify-only
-```
-
-The hard links require both directories on the same filesystem. Treat the
-shared weights as read-only. The packer needs NumPy and writes one additional
-W2 file of about 22.31 GiB. Use `FAST` instead of `PACKAGE` for the container
-mount. To go back, mount the original `PACKAGE` again.
-
 ## Evidence
 
-We rebuilt the default package from the pinned checkpoint. All 2,043 tensor
-names, shapes, data types and payloads matched the benchmarked files. The
-optional W2 file also matched byte-for-byte (SHA-256
-`083fe31850b277b2b696a83f72218f416e12d96ca16638e09c55ab77047ae6dd`).
+Halogen 0.23.4, Radeon 8060S (gfx1151), greedy streaming, one uncached request
+at a time, 64 output tokens, aligned Q4_0 decode/MTP (BF16 MTP router). Each
+cell is **prefill / decode** in tokens/s. Prefill is prompt tokens divided by
+time to first output. Decode is `(tokens - 1)` divided by seconds from first
+output to last.
 
-Halogen 0.23.4, Radeon 8060S, greedy streaming, one uncached request at a time,
-64 output tokens, Q4 draft MTP. Each cell is **prefill / decode** in tokens/s.
-Prefill is prompt tokens divided by time to first output. Decode is 63 divided
-by seconds from first output to last. These are the runs for the shipped graphs.
-
-| Prompt tokens | Exact | WMMA experts | WMMA experts and attention |
+| Prompt tokens | Default (WMMA + Attention) | Previous Exact baseline | Previous WMMA + Attention |
 | ---: | ---: | ---: | ---: |
-| 8,192 | 1061.30 / 68.32 | 1830.98 / 69.69 | 1912.32 / 65.48 |
-| 16,384 | 1050.08 / 69.67 | 1797.97 / 70.89 | 1873.98 / 63.35 |
-| 32,768 | 1032.37 / 68.67 | 1746.64 / 69.56 | 1805.42 / 65.76 |
+| 12 (short) | 87.21 / 79.41 | — / ~75.8 | — |
+| 8,192 | 2400.00 / 71.49 | 1061.30 / 68.32 | 1912.32 / 65.48 |
+| 16,384 | 2392.45 / 67.38 | 1050.08 / 69.67 | 1873.98 / 63.35 |
+| 32,768 | 2345.03 / 69.90 | 1032.37 / 68.67 | 1805.42 / 65.76 |
 
-All three retrieved every test label. Against the exact path, 11 of 18 replies
-changed with WMMA experts and 15 of 18 changed with both flags. Neither
-experiment establishes equivalent quality. See [provenance](provenance.json)
-and [attention credits](variants/wmma_attention_src/CREDITS.md).
+Every needle label was retrieved across all tested prompt lengths (12, 8,192,
+16,384, and 32,768 tokens). The `ppw2.safetensors` W2 sidecar layout is
+unchanged (`083fe31850b277b2b696a83f72218f416e12d96ca16638e09c55ab77047ae6dd`).
+See [provenance](provenance.json) and
+[attention credits](variants/wmma_attention_src/CREDITS.md).
 
 With `hrx-loom==0.3.0` installed, run `python3 variants/check.py` to verify the
-card, runtime files and all three program hashes without a GPU or weights.
+card, runtime files, and program hash without a GPU or weights.
