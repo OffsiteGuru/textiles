@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "program": "Quat3rnion/nemochonk",
+  "authors": [{"github": "Quat3rnion"}],
+  "license": "Apache-2.0",
+  "derived_from": [
+    {
+      "source": "https://github.com/loom-fun/loom-skills",
+      "revision": "7742274043128fb58b4665585c9c1892905193a4",
+      "license": "MIT"
+    },
+    {
+      "source": "https://github.com/ROCm/hrx-loom-library",
+      "revision": "via loom-skills 7742274043128fb58b4665585c9c1892905193a4 (THIRD_PARTY_NOTICES.md)",
+      "license": "MIT"
+    },
+    {
+      "source": "https://huggingface.co/loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom",
+      "revision": "db785d3edb895a77bfd2b6e63cd87819823e73a2",
+      "license": "MIT"
+    }
+  ],
+  "weights": [
+    {
+      "repository": "Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom",
+      "revision": "a909b3601fb0acfe103c8e49c1dcc5a907a5197b",
+      "license": "Mistral 5 Ecosystem Open-Weight License"
+    },
+    {
+      "repository": "Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated",
+      "revision": "945f590642a107e70afecc58303282876cf4a112",
+      "license": "Mistral 5 Ecosystem Open-Weight License"
+    }
+  ],
+  "third_party_files": [
+    {
+      "path": "tokenizer.json",
+      "source": "https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated/blob/945f590642a107e70afecc58303282876cf4a112/tekken.json",
+      "license": "Mistral 5 Ecosystem Open-Weight License"
+    },
+    {
+      "path": "tekken/tokenizer.json",
+      "source": "https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated/blob/945f590642a107e70afecc58303282876cf4a112/tekken.json",
+      "license": "Mistral 5 Ecosystem Open-Weight License"
+    },
+    {
+      "path": "MISTRAL-LICENSE.md",
+      "source": "https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated/blob/945f590642a107e70afecc58303282876cf4a112/LICENSE.md",
+      "license": "Mistral 5 Ecosystem Open-Weight License"
+    },
+    {
+      "path": "LOOM-KIT-LICENSE",
+      "source": "https://github.com/loom-fun/loom-skills/blob/7742274043128fb58b4665585c9c1892905193a4/LICENSE",
+      "license": "MIT"
+    },
+    {
+      "path": "ROCM-LOOM-LICENSE",
+      "source": "https://github.com/ROCm/hrx-loom-library/blob/8966651c36f2895cd53ac904e32954f9213a4c55/LICENSE",
+      "license": "MIT"
+    },
+    {
+      "path": "weights.loom",
+      "source": "https://github.com/loom-fun/loom-skills/blob/7742274043128fb58b4665585c9c1892905193a4/skills/loom-port-llm/starter/templates/weights.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "program/service.loom",
+      "source": "https://github.com/loom-fun/loom-skills/blob/7742274043128fb58b4665585c9c1892905193a4/skills/loom-port-llm/starter/templates/service.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "program/control.loom",
+      "source": "https://github.com/loom-fun/loom-skills/blob/7742274043128fb58b4665585c9c1892905193a4/skills/loom-port-llm/starter/templates/control.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "program/prepare.loom",
+      "source": "https://github.com/loom-fun/loom-skills/blob/7742274043128fb58b4665585c9c1892905193a4/skills/loom-port-llm/starter/templates/prepare.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "program/storage.loom",
+      "source": "https://github.com/loom-fun/loom-skills/blob/7742274043128fb58b4665585c9c1892905193a4/skills/loom-port-llm/starter/templates/storage.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "variants/wmma_attention_src/dsa64_wmma.loom",
+      "source": "https://huggingface.co/loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom/blob/db785d3edb895a77bfd2b6e63cd87819823e73a2/program/kernel/nc_dsa_attn.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "variants/wmma_attention_src/CREDITS.md",
+      "source": "https://huggingface.co/loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom/blob/db785d3edb895a77bfd2b6e63cd87819823e73a2/CREDITS.md",
+      "license": "MIT"
+    },
+    {
+      "path": "variants/wmma_attention_src/LICENSE",
+      "source": "https://huggingface.co/loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom/blob/db785d3edb895a77bfd2b6e63cd87819823e73a2/README.md",
+      "license": "MIT"
+    }
+  ],
+  "loom_version": "0.3.0",
+  "tested_with": "halogen-flash-server 0.23.4 (flash_serve-loom and serve_api.py, token mode, gfx1151)"
+}
