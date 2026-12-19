@@ -201,7 +201,7 @@
         "max_tokens": 128,
         "prefix_cache_capacity": 0,
         "session_cache_capacity": 0,
-        "draft_depth": 1
+        "draft_depth": 7
       }
     }
   }

@@ -82,7 +82,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %short_context = scalar.cmpi ule, %context, %c4096_i64 : i64
   %no_draft = scalar.cmpi eq, %draft_depth, %c0_i32 : i32
   %has_epochs = scalar.andi %pooled, %packed : i1
-  %c7_i32 = scalar.constant 1 : i32
+  %c7_i32 = scalar.constant 7 : i32
   %depth_ok = scalar.cmpi ule, %draft_depth, %c7_i32 : i32
   %mode_ok = scalar.andi %has_epochs, %depth_ok : i1
   %limits_ok = scalar.andi %few_shapes, %short_context : i1
@@ -97,7 +97,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %single = scalar.andi %one_row, %one_token : i1
   %cache_min = scalar.constant 512 : i64
   %cache_ok = scalar.cmpi uge, %pool, %cache_min : i64
-  %depth_one = scalar.cmpi eq, %draft_depth, %c7_i32 : i32
+  %depth_one = scalar.cmpi ule, %draft_depth, %c7_i32 : i32
   %draft_ok = scalar.andi %depth_one, %cache_ok : i1
   %shape_legal = scalar.andi %single, %supported : i1
   %legal = scalar.andi %shape_legal, %draft_ok : i1
@@ -232,6 +232,12 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
       func.call @config_i64(%vstage, %gated_key, %gated_off) : (i32, buffer, i64)
       func.call @parameter(%vstage, %c0_i32, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
       view.store %vstage, %verify_view[%i] : i32, view<[%count]xi32>
+      %is_vpf_sh = scalar.cmpi eq, %tokens, %chunk_size : i64
+      scf.if %is_vpf_sh {
+        %vpf_at = index.constant 1680 : offset
+        %vpf_v = buffer.view %state[%vpf_at] : buffer -> view<2xi32>
+        view.store %vstage, %vpf_v[0] : i32, view<2xi32>
+      }
       %wstage = func.call @stage(%warm_root, %tag) : (buffer, i64) -> (i32)
       func.call @config_i64(%wstage, %context_key, %context) : (i32, buffer, i64)
       func.call @config_i64(%wstage, %pool_key, %pool) : (i32, buffer, i64)

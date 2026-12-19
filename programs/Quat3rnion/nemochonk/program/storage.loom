@@ -72,7 +72,7 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   }
   // Final normalized hidden rows (the drafter's catch-up input) live in the residual allocation.
   %hidden_row = scalar.constant 12288 : i64
-  %carry_stride = scalar.constant 86577152 : i64
+  %carry_stride = scalar.constant 86712576 : i64
   %residual_bytes = scalar.muli %maximum, %hidden_row : i64
   %span_floor = scalar.muli %span_capacity, %c4_i64 : i64
   %ctx_one = scalar.constant 57344 : i64
