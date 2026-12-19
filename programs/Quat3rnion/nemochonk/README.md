@@ -128,7 +128,9 @@ These settings target Halogen 0.23.8 (required for `draft_depth = 7`). The root
 tokenizer is for Loom. Point Halogen at `tekken/` for the original digit
 grouping and the Mistral chat template. Use token mode with
 `HALOGEN_TEMPLATE_UNCHECKED=1` because the template probe expects `<think>`
-instead of Mistral's `[THINK]`.
+instead of Mistral's `[THINK]`. Pass `HALOGEN_ROPE_YARN=4` alongside
+`HALOGEN_CTX=1048576` to satisfy Halogen 0.23.8's entrypoint context guard
+(`flash_serve-loom` ignores it and uses the package's native context).
 
 ```bash
 podman run --rm --device /dev/kfd --device /dev/dri --group-add keep-groups \
@@ -139,7 +141,7 @@ podman run --rm --device /dev/kfd --device /dev/dri --group-add keep-groups \
   -e HALOGEN_LOOM_PRESET=chat -e HALOGEN_LOOM_MODE=token \
   -e HALOGEN_LOOM_SAMPLER=1 -e HALOGEN_ENABLE_THINKING=0 \
   -e HALOGEN_TEMPLATE_UNCHECKED=1 \
-  -e HALOGEN_CTX=1048576 -e HALOGEN_KV_SLOTS=4 \
+  -e HALOGEN_CTX=1048576 -e HALOGEN_ROPE_YARN=4 -e HALOGEN_KV_SLOTS=4 \
   -e HALOGEN_MAX_TOKENS_DEFAULT=8192 -e HALOGEN_MAX_TOKENS_CAP=65536 \
   ghcr.io/peonist-ai/halogen-flash-server:0.23.8
 ```
