@@ -100,5 +100,5 @@
     }
   ],
   "loom_version": "0.3.0",
-  "tested_with": "halogen-flash-server 0.23.8 (flash_serve-loom and serve_api.py, token mode, draft_depth=7 hybrid 6-gram+MTP, 1/2/4 concurrent lanes, gfx1151)"
+  "tested_with": "halogen-flash-server 0.23.8 (flash_serve-loom and serve_api.py, token mode, Q8_0 KV+indexer 4x1M context, draft_depth=7 hybrid 6-gram+MTP, 1/2/4 concurrent lanes, gfx1151)"
 }

@@ -196,7 +196,7 @@
       "programs": "source",
       "execution": {
         "rows": 4,
-        "context_capacity": 33792,
+        "context_capacity": 1048576,
         "prefill_capacity": 4096,
         "max_tokens": 128,
         "prefix_cache_capacity": 0,

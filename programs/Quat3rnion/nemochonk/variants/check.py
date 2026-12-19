@@ -11,7 +11,7 @@ from loom.model import ModelCard
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MEASURED = "06dfb33eb017eb66b2be036f924c433bacfe5547a728f37ef2fcf8c997712cd9"
+MEASURED = "3866048a8de858cc505318aea468152959c060deb7f86d6901eccd3befb4e6ec"
 
 
 class PackageTests(unittest.TestCase):
@@ -26,6 +26,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(parsed["model"]["id"], "Quat3rnion/nemochonk")
             exec_cfg = parsed["presets"]["chat"]["execution"]
             self.assertEqual(exec_cfg["rows"], 4)
+            self.assertEqual(exec_cfg["context_capacity"], 1048576)
             self.assertEqual(exec_cfg["prefill_capacity"], 4096)
             self.assertEqual(exec_cfg["draft_depth"], 7)
             weights = [p for p in selection.files if p.startswith("parameter/")]

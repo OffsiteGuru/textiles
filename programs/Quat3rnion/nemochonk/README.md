@@ -3,8 +3,10 @@
 This text-only Loom 0.3.0 package for AMD Strix Halo (gfx1151) runs an
 optimized **mixed-precision WMMA + FP16-attention conversion** of the
 [abliterated checkpoint](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated/tree/945f590642a107e70afecc58303282876cf4a112)
-with **4-lane concurrent hybrid 6-gram + MTP speculative drafting (`rows = 4`,
-`draft_depth = 7`)** and **in-place coalesced MXFP4 MoE packing (31 files, 65.5 GiB)**.
+with **4 concurrent lanes × 1,048,576-token (1M) context via block-32 Q8_0 KV +
+indexer caches (`rows = 4`, `context_capacity = 1048576`)**, **hybrid 6-gram +
+MTP speculative drafting (`draft_depth = 7`)**, and **in-place coalesced MXFP4
+MoE packing (31 files, 65.5 GiB)**.
 That checkpoint is the conversion input, not a set of ready-to-load Loom weights.
 The edit can reduce safeguards and affect accuracy. Review the
 [Mistral license](MISTRAL-LICENSE.md) before use.
@@ -22,22 +24,34 @@ weights, packing MXFP4 expert panels in-place, and aligning Q4_0 codes and
 scales change their layout, not their values.
 
 The default graph uses:
+- **1M-context block-32 Q8_0 KV + indexer caches (`rows = 4`,
+  `context_capacity = 1,048,576`)**: Each sparse attention layer stores
+  symmetric block-32 Q8_0 planes (`i8` data + `f16` scales: 272 B/tok K,
+  272 B/tok V, 136 B/tok indexer = 680 B/tok/layer vs 2,560 B/tok FP32, a
+  3.76× compression), fitting all 4 × 1M trunk + MTP carry lanes (`21.4 GiB`
+  arena + `2.66 GiB` carry) plus 65.5 GiB weights comfortably in **~79–91 GiB**
+  on a 125 GiB UMA host. All 8 decode/verify score kernels (`dsa*_score*`) and
+  prefill `dsa64_score_m` use dynamic-bound strided loops (`blk_lim =
+  min((max_pos >> 2) + 1, 262144)` with `max_pos >= 2048` zero-iteration short-
+  circuit), paired with exact 4-pass streaming 8-bit MSB radix top-2048
+  selection (`dsa*_select_k`) over up to 1M keys. Linear-attention states and
+  attention accumulators remain FP32.
 - **Prefill (4,096-token chunks, multi-span aware)**: Register-B BF16 WMMA
   routed experts (`pp_moe_w1` / `pp_moe_w2`) reading in-place coalesced MXFP4
   weights with 2-half L2 swizzle, 4,096-token FP16-WMMA sparse attention with
-  fused pack (`dsa2048_wmma_pack_m`), 8-wave shared-K LDS sparse indexer
-  (`dsa64_score_m`), FP16 GDP Q/K/V intermediates with 64-row/WG multi-span
-  depthwise conv (`batch_gdp_conv_{q,k,v}_m`), 2-Stage FP16-WMMA Chunkwise
-  Parallel WY linear attention (`wy_wmma_stage{1,2}_m`), DRAM-fusing prefill
-  kernels, and un-sliced zero-LDS WMMA GEMMs. Persistent KV caches,
-  linear-attention states, and accumulators remain FP32.
+  Q8_0 dequantizing pack (`dsa2048_wmma_pack_m`), 8-wave shared-K LDS strided
+  Q8_0 sparse indexer (`dsa64_score_m`), FP16 GDP Q/K/V intermediates with
+  64-row/WG multi-span depthwise conv (`batch_gdp_conv_{q,k,v}_m`), 2-Stage
+  FP16-WMMA Chunkwise Parallel WY linear attention (`wy_wmma_stage{1,2}_m`),
+  DRAM-fusing prefill kernels, and un-sliced zero-LDS WMMA GEMMs.
 - **Hybrid 6-gram + MTP speculative drafting (`draft_depth = 7`, `rows = 4`)**:
-  Per-lane 33,792-token history buffer in `%carry` (`hist_append_multi`) feeds a
-  512-thread GPU longest-match suffix matcher (`ngram_propose_{1,2,4}`) before
-  the MTP pass: on an exact 6-gram+ hit it drafts up to 7 continuation tokens
-  (`sc == 1`) or 3 per lane (`sc == 2`) and skips the S=1 MTP neural pass via
-  gated kernels (`*_g` + `mtp_short_head_{1,2,4}` early exit); on a miss it
-  falls back to 1-token MTP drafting with zero prose regression.
+  Per-lane 65,536-token rolling ring history buffer in `%carry`
+  (`hist_append_multi`, `hist[pos & 65535]`) feeds a 512-thread GPU
+  longest-match suffix matcher (`ngram_propose_{1,2,4}`) before the MTP pass:
+  on an exact 6-gram+ hit it drafts up to 7 continuation tokens (`sc == 1`) or
+  3 per lane (`sc == 2`) and skips the S=1 MTP neural pass via gated kernels
+  (`*_g` + `mtp_short_head_{1,2,4}` early exit); on a miss it falls back to
+  1-token MTP drafting with zero prose regression.
 - **Compacted dynamic verification & warm (`v8c`, `warm_c32`, gap-free `vpf`)**:
   All 1/2/4-lane verification (`2 < tokens <= 32`) compacts live tokens into
   `0..nlive-1` (`<= 8`) via `map_tokens_c8`, runs dynamic-`nlive` (`<= 2 / <= 4 / <= 8`)
@@ -50,9 +64,9 @@ The default graph uses:
   prefill+decode epochs exceeding 8 live tokens route cleanly through gap-free
   `vpf_pack_meta` / `vpf_pack_tokens` / `vpf_scatter_export`.
 
-It supports up to **4 concurrent requests**, a 33,792-token context per lane,
-4,096-token prefill chunks, and up to 128 output tokens. Prefix and session
-caches are off.
+It supports up to **4 concurrent requests**, a **1,048,576-token (1M)** context
+per lane, 4,096-token prefill chunks, and up to 128 default output tokens
+(overridable via `HALOGEN_MAX_TOKENS_CAP`). Prefix and session caches are off.
 
 ## Prepare a local package
 
@@ -107,7 +121,9 @@ python3 variants/pack_wmma.py "$PACKAGE" --verify-only
 ## Run on Halogen
 
 Use a host with the AMD GPU available and enough free unified memory
-(~70 GiB total for 65.5 GiB weights + 4 active lanes).
+(~80–91 GiB total for 65.5 GiB weights + 4 active 1M-context Q8_0 lanes;
+measured at 79 GiB used / 45 GiB available on a 125 GiB UMA host with
+`--pool_backing=elastic`).
 These settings target Halogen 0.23.8 (required for `draft_depth = 7`). The root
 tokenizer is for Loom. Point Halogen at `tekken/` for the original digit
 grouping and the Mistral chat template. Use token mode with
@@ -121,9 +137,10 @@ podman run --rm --device /dev/kfd --device /dev/dri --group-add keep-groups \
   -e HALOGEN_CHECKPOINT=/models/nemochonk \
   -e HALOGEN_TOKENIZER=/models/nemochonk/tekken \
   -e HALOGEN_LOOM_PRESET=chat -e HALOGEN_LOOM_MODE=token \
-  -e HALOGEN_LOOM_SAMPLER=0 -e HALOGEN_ENABLE_THINKING=0 \
+  -e HALOGEN_LOOM_SAMPLER=1 -e HALOGEN_ENABLE_THINKING=0 \
   -e HALOGEN_TEMPLATE_UNCHECKED=1 \
-  -e HALOGEN_MAX_TOKENS_DEFAULT=64 -e HALOGEN_MAX_TOKENS_CAP=128 \
+  -e HALOGEN_CTX=1048576 -e HALOGEN_KV_SLOTS=4 \
+  -e HALOGEN_MAX_TOKENS_DEFAULT=8192 -e HALOGEN_MAX_TOKENS_CAP=65536 \
   ghcr.io/peonist-ai/halogen-flash-server:0.23.8
 ```
 
@@ -137,55 +154,47 @@ curl -fsS http://127.0.0.1:8731/v1/chat/completions \
 
 ## Evidence
 
-Halogen 0.23.8, Radeon 8060S (gfx1151), greedy streaming (`temperature = 0`),
-uncached requests, `draft_depth = 7` (hybrid 6-gram + MTP), 31-file in-place
-coalesced weights (`65.5 GiB`).
+Halogen 0.23.8, Radeon 8060S (gfx1151, 125 GiB UMA), greedy (`temperature = 0`)
+and sampling (`--sampler=1`), uncached requests, `rows = 4`,
+`context_capacity = 1,048,576`, `draft_depth = 7` (hybrid 6-gram + MTP),
+31-file in-place coalesced weights (`65.5 GiB`, **79 GiB total memory used /
+45 GiB available** after load).
 
-### Hybrid 6-gram + MTP vs 1-token MTP (`draft_depth = 1`) on Halogen 0.23.8
+### 1M Q8_0 Hybrid 6-gram + MTP vs 32K FP32 (`draft_depth = 1` & `7`)
 
-All single-lane and multi-lane outputs verified **100% byte-identical** against
-single-lane `draft_depth = 1` (`v2_r`) greedy ground truth (fixing the previous
-multi-lane `v{4,8}` activation divergence).
-
-| Workload | `draft_depth = 1` (MTP only) | Current (`draft_depth = 7`, 6-gram + MTP) | Speedup |
+| Workload | 32K FP32 `draft_depth = 1` | 32K FP32 `draft_depth = 7` | Current 1M Q8_0 `draft_depth = 7` |
 | --- | ---: | ---: | ---: |
-| 1-lane novel prose (172 tok) | 66.11 tok/s | **66.63 tok/s** | **1.01×** |
-| 1-lane Python refactor (256 tok) | 80.88 tok/s | **80.23 tok/s** | 0.99× |
-| 1-lane JSON config edit (222 tok) | 88.54 tok/s | **147.35 tok/s** | **1.66×** |
-| 1-lane verbatim quote copy (95 tok) | 87.87 tok/s | **166.21 tok/s** | **1.89×** |
-| 2-lane concurrent prose (320 tok agg) | 93.74 tok/s | **95.90 tok/s** | **1.02×** |
-| 4-lane concurrent prose (640 tok agg) | 118.78 tok/s | **121.87 tok/s** | **1.03×** |
+| 1-lane novel prose (172 tok) | 66.11 tok/s | 66.63 tok/s | **66.83 tok/s** |
+| 1-lane JSON config edit (222 tok) | 88.54 tok/s | 147.35 tok/s | **146.24 tok/s** |
+| 1-lane verbatim quote copy (95 tok) | 87.87 tok/s | 166.21 tok/s | **165.55 tok/s** |
+| 2-lane concurrent prose (320 tok agg, wall) | — | 95.90 tok/s | **87.77 tok/s** |
+| 4-lane concurrent prose (640 tok agg, wall) | — | 121.87 tok/s | **113.63 tok/s** |
 
-### Single-lane long-context needle retrieval (`concur = 1`, 64 output tokens)
+### Single-lane long-context needle retrieval (8K to 619K tokens)
 
-Each cell is **prefill / decode** in tokens/s. Prefill is prompt tokens divided
-by time to first output. Decode is `(tokens - 1)` divided by seconds from first
-output to last.
+Each cell is **prefill / decode** in tokens/s on Halogen 0.23.8 (`rows = 4`,
+`context_capacity = 1,048,576`).
 
-| Prompt tokens | Current (`draft_depth = 7`, 65.5 GiB) | Previous 4-lane (`draft_depth = 1`, 65.5 GiB) | Original Exact baseline |
-| ---: | ---: | ---: | ---: |
-| 12 (short) | — / **80.27** | — / 82.13 | — / ~75.8 |
-| 8,192 | **2427.8** / **68.62** | 2461.5 / 71.60 | 1061.30 / 68.32 |
-| 16,384 | **2547.6** / **75.29** | 2544.7 / 79.13 | 1050.08 / 69.67 |
-| 32,768 | **2489.9** / **72.05** | 2485.8 / 73.01 | 1032.37 / 68.67 |
+| Prompt tokens | Current 1M Q8_0 (`draft_depth = 7`, 65.5 GiB) | Previous 32K FP32 (`draft_depth = 7`) | Needle retrieval |
+| ---: | ---: | ---: | --- |
+| 8,192 | **2,520.2** / **72.38** | 2,427.8 / 68.62 | PASS (`ORCHID-BDC2BDA0`) |
+| 16,384 | **2,524.4** / **66.13** | 2,547.6 / 75.29 | PASS (`ORCHID-0E504089`) |
+| 32,768 | **2,494.4** / **74.96** | 2,489.9 / 72.05 | PASS (`ORCHID-5E4E4D49`) |
+| 154,798 (~151K) | **2,183.3** / **76.29** | N/A (>32K) | PASS (`COBALT-64K-9182`) |
+| 309,706 (~302K) | **1,787.4** / **78.27** | N/A (>32K) | PASS (`AMBER-128K-4729`) |
+| 619,497 (~605K) | **1,314.5** / **58.86** | N/A (>32K) | PASS (`QUARTZ-256K-8351`) |
 
-### Multi-lane concurrent needle retrieval (`concur = 2` and `concur = 4`)
+### Multi-lane concurrent & seam verification
 
-Concurrent requests with distinct per-lane needle tokens
-(`LANE0..3-ORCHID-*`) embedded in 8K and 16K prompts, 64 output tokens per lane,
-with full multi-lane hybrid speculative drafting enabled:
+- **4-lane concurrent needles (2× 8,192 + 2× 16,384 tokens):** 4/4 exact
+  passkeys retrieved simultaneously in 21.0 s total wall time with zero
+  cross-lane interference.
+- **1,024-token prefill chunk seam:** 4/4 passkeys retrieved cleanly across
+  multi-chunk boundaries (`1,466–1,496` tokens).
+- **Sampling (`--sampler=1`):** Verified both greedy (`temperature = 0`) and
+  sampled (`temperature = 0.7`) completions.
 
-| Concurrency | Prompt tokens / lane | Aggregate decode | Per-lane decode | Needle retrieval |
-| ---: | ---: | ---: | ---: | --- |
-| 2 lanes | 8,196 | **110.21 tok/s** | 55.2–55.2 tok/s | 2/2 distinct needles (`LANE0..1`) |
-| 2 lanes | 16,388 | **110.95 tok/s** | 55.5–56.4 tok/s | 2/2 distinct needles (`LANE0..1`) |
-| 4 lanes | 8,196 | **144.17 tok/s** | 36.1–37.6 tok/s | 4/4 distinct needles (`LANE0..3`) |
-| 4 lanes | 16,388 | **142.83 tok/s** | 35.8–36.8 tok/s | 4/4 distinct needles (`LANE0..3`) |
-
-Every needle label was retrieved across all tested single-lane prompt lengths
-(8,192, 16,384, and 32,768 tokens), across the 1,024/1,025/1,026-token chunked
-prefill seam, and across every concurrent lane (`LANE0` through `LANE3`) with
-zero cross-lane interference. See [provenance](provenance.json) and
+See [provenance](provenance.json) and
 [attention credits](variants/wmma_attention_src/CREDITS.md).
 
 With `hrx-loom==0.3.0` installed, run `python3 variants/check.py` and

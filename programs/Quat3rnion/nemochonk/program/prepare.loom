@@ -75,7 +75,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %c0_i32 = scalar.constant 0 : i32
   %c0_i64 = scalar.constant 0 : i64
   %c64_i64 = scalar.constant 128 : i64
-  %c4096_i64 = scalar.constant 33792 : i64
+  %c4096_i64 = scalar.constant 1048576 : i64
   %pooled = scalar.cmpi ne, %pool, %c0_i64 : i64
   %packed = scalar.cmpi ne, %shape_count, %c0_i64 : i64
   %few_shapes = scalar.cmpi ule, %shape_count, %c64_i64 : i64
