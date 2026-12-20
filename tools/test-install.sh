@@ -116,3 +116,17 @@ chmod +x podman
 "${cli[@]}" User/Model --dest updated --run
 grep -F '127.0.0.1:8731:8731' invoked
 grep -F 'User/New' updated/User/Model/model.json
+
+# Image weights must be requested from the same prepared revision as the text model.
+python3 - "$script" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
+from install import weights
+import json
+card = json.loads(Path("repo/programs/User/Model/model.json").read_text())
+params = card["variants"]["native"]["services"]["chat"]["parameters"]
+params["vision"] = {"origin": "@prepared/", "files": [{"path": "parameter/vision.safetensors"}]}
+assert weights(card, card["origins"]["prepared"], None)[2] == [
+    "parameter/a.safetensors", "parameter/vision.safetensors"]
+PY

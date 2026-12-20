@@ -97,9 +97,12 @@ def select_variant(variants, requested, interactive):
 def weights(card, origin, override):
     preset = card["presets"]["chat"]
     service = card["variants"][preset["variant"]]["services"][preset["service"]]
-    params = service["parameters"]["model"]
-    if params.get("origin", "@prepared/") != "@prepared/":
-        raise ValueError("Expected @prepared/ model parameters")
+    groups = service["parameters"]
+    params = [groups["model"]]
+    if "vision" in groups:
+        params.append(groups["vision"])
+    if any(group.get("origin", "@prepared/") != "@prepared/" for group in params):
+        raise ValueError("Expected @prepared/ model and image parameters")
     if override:
         repo, _, revision = override.partition("@")
     else:
@@ -111,8 +114,8 @@ def weights(card, origin, override):
         raise ValueError("Expected prepared weights as User/Repo@40-character-commit")
     if card["model"]["id"] == NEMO and revision == LEGACY:
         raise ValueError("This NemoChonk snapshot needs conversion. Specify --weights "
-                         "User/Repo@SHA for the 31-file in-place coalesced layout.")
-    paths = [item["path"] for item in params["files"]]
+                         "User/Repo@SHA with coalesced text weights and vision.safetensors.")
+    paths = [item["path"] for group in params for item in group["files"]]
     if not paths or any(not re.fullmatch(r"[\w][\w./-]*", p) or ".." in Path(p).parts
                         for p in paths):
         raise ValueError("Missing or unsafe parameter file paths")
@@ -125,9 +128,7 @@ def launch(model, dest):
     env = ["HALOGEN_CHECKPOINT=/models/package", "HALOGEN_LOOM_PRESET=chat"]
     if model == NEMO:
         tag = HALOGEN_0238_DIGEST
-        env += ["HALOGEN_TOKENIZER=/models/package/tekken", "HALOGEN_LOOM_MODE=token",
-                "HALOGEN_LOOM_SAMPLER=1", "HALOGEN_ENABLE_THINKING=0",
-                "HALOGEN_TEMPLATE_UNCHECKED=1", "HALOGEN_CTX=1048576",
+        env += ["HALOGEN_LOOM_MODE=native", "HALOGEN_CTX=1048576",
                 "HALOGEN_ROPE_YARN=4", "HALOGEN_KV_SLOTS=4",
                 "HALOGEN_MAX_TOKENS_DEFAULT=8192", "HALOGEN_MAX_TOKENS_CAP=65536"]
     cmd = ["podman", "run", "--rm", "--device", "/dev/kfd", "--device", "/dev/dri",

@@ -1,5 +1,6 @@
 """Export a weight-free runtime package. Never modify the source package."""
 import argparse
+import json
 from pathlib import Path
 import shutil
 
@@ -7,6 +8,7 @@ import shutil
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New directory outside this program")
+    parser.add_argument("--variant", choices=("stock", "abliterated"), default="stock")
     args = parser.parse_args()
 
     src = Path(__file__).resolve().parents[1]
@@ -21,6 +23,16 @@ def main():
         shutil.copyfile(src / "variants/wmma_attention_src" / name, dest / ("ATTENTION-" + name))
     for name in ("program", "tekken"):
         shutil.copytree(src / name, dest / name)
+    card_path = dest / "model.json"
+    card = json.loads(card_path.read_text())
+    origins = card["origins"]
+    if args.variant == "abliterated":
+        card["model"]["name"] += " (abliterated)"
+    for key in ("prepared", "checkpoint"):
+        edited = origins.pop(key + "_abliterated")
+        if args.variant == "abliterated":
+            origins[key] = edited
+    card_path.write_text(json.dumps(card, indent=2) + "\n")
 
 
 if __name__ == "__main__":

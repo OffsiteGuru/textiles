@@ -310,6 +310,31 @@ def _bind(*names):
     return "\n".join(lines) + "\n"
 
 
+def test_vision(tmp: Path):
+    src = tmp / "pixtral"
+    src.mkdir()
+    name = "vision_encoder.patch_conv.weight"
+    adapter = "vision_language_adapter.w_out.weight"
+    _make_binding_checkpoint(src, {
+        name: ("BF16", (4, 3), "rand"),
+        adapter: ("BF16", (2, 4), "rand"),
+        "output.weight": ("BF16", (4, 4), "zeros"),
+    })
+    encoder = _bind(name, adapter).replace("1xi8", "24xi8", 1).replace("1xi8", "16xi8")
+    with checkpoint.Checkpoint(src) as ckpt:
+        path, = build.build_vision(ckpt, src, encoder)
+        with stio.Shard(path) as vision:
+            _check(vision.names() == [name, adapter], "Pixtral binds only encoder and adapter weights")
+            for key in vision.names():
+                _check(vision.get(key) == b"".join(ckpt.read(key)), f"lossless BF16 copy: {key}")
+        for bad in ("", encoder.replace("24xi8", "48xi8"), encoder.replace(adapter, "missing.weight")):
+            try:
+                build.build_vision(ckpt, src, bad, force=True)
+            except (KeyError, ValueError):
+                continue
+            _check(False, "invalid vision bindings must fail")
+
+
 def test_aq_binding_names_and_shapes(tmp: Path):
     """aq.safetensors must use the real ``aq.q4.<name>`` binding keys, flat
     ``[n * k//32 * 18]`` U8, and include every MTP aq key the program binds."""
@@ -464,6 +489,7 @@ def main():
         test_filters_synthetic()
         test_q4_target_derivation_synthetic()
         test_end_to_end(tmp)
+        test_vision(tmp)
         test_aq_binding_names_and_shapes(tmp)
         test_n16_binding_names_and_shapes(tmp)
         test_draftq_binding_names_and_shapes(tmp)

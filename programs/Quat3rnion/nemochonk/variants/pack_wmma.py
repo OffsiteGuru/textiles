@@ -1,4 +1,4 @@
-"""Convert or verify in-place coalesced MXFP4 MoE expert weights (w1/w2) for a 31-file package.
+"""Convert or verify in-place coalesced MXFP4 MoE expert weights (w1/w2).
 
 When building from the public checkpoint with ``packing/prep.py``, routed-expert
 ``w1`` and ``w2`` weights and scales are already written in the coalesced

@@ -1,14 +1,16 @@
 # NemoChonk Nano 95B-A7B Preview
 
-This text-only Loom 0.3.0 package for AMD Strix Halo (gfx1151) runs an
+This Loom 0.3.0 package for AMD Strix Halo (gfx1151) uses an
 optimized **mixed-precision WMMA + FP16-attention conversion** of the
-[abliterated checkpoint](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated/tree/945f590642a107e70afecc58303282876cf4a112)
+[stock checkpoint](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/tree/8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07)
+or the [abliterated checkpoint](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated/tree/945f590642a107e70afecc58303282876cf4a112)
 with **4 concurrent lanes × 1,048,576-token (1M) context via block-32 Q8_0 KV +
 indexer caches (`rows = 4`, `context_capacity = 1048576`)**, **hybrid 6-gram +
 MTP speculative drafting (`draft_depth = 7`)**, and **in-place coalesced MXFP4
-MoE packing (31 files, 65.5 GiB)**.
-That checkpoint is the conversion input, not a set of ready-to-load Loom weights.
-The edit can reduce safeguards and affect accuracy. Review the
+MoE packing (31 text files, 65.5 GiB)**. The Pixtral image component uses
+one additional BF16 file (3.11 GiB) for the 30-layer encoder, 2 × 2 patch
+merger, and language adapter.
+The abliterated variant can reduce safeguards and affect accuracy. Review the
 [Mistral license](MISTRAL-LICENSE.md) before use.
 
 The conversion retains BF16 weights for dense prefill and the original MXFP4
@@ -70,24 +72,29 @@ per lane, 4,096-token prefill chunks, and up to 128 default output tokens
 
 ## Prepare a local package
 
+For ready-to-use weights, follow the [installer instructions](../../../README.md#install-and-run-a-program).
+The default is [stock](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-Halogen-Loom).
+Use `--variant abliterated` for the [abliterated conversion](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom).
+Both packages use the same Pixtral weights.
+
 Run the commands from this folder with Python 3.11 or later and the Hugging
 Face CLI (`hf`). Keep the checkpoint and output **outside the repository**.
-The package needs about **65.5 GiB** of prepared weights (31 files, no
+The package needs about **68.6 GiB** of prepared weights (32 files, no
 `ppw2.safetensors`). Use a fresh output directory. Choose one of the two routes
 below.
 
-### Convert from the public source
+### Convert from a source checkpoint
 
 This route needs NumPy and space for the full source checkpoint. Allow about
-145 GiB for the source and prepared output together. The
-[packing guide](packing/README.md) describes all 31 file groups and checks.
+150 GiB for the source and prepared output together. The
+[packing guide](packing/README.md) describes the file groups and checks.
 
 ```bash
 python3 -m pip install numpy
 export CHECKPOINT="$HOME/models/nemochonk-source"
 export PACKAGE="$HOME/models/nemochonk-loom"
-hf download Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated \
-  --revision 945f590642a107e70afecc58303282876cf4a112 --local-dir "$CHECKPOINT"
+hf download mistralai/NemoChonk-Nano-95B-A7B-Preview \
+  --revision 8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07 --local-dir "$CHECKPOINT"
 python3 variants/export.py "$PACKAGE"
 python3 packing/prep.py --checkpoint "$CHECKPOINT" --package "$PACKAGE"
 python3 variants/pack_wmma.py "$PACKAGE" --verify-only
@@ -98,37 +105,52 @@ tensors directly in their in-place coalesced layout inside `layers_*.safetensors
 and `mtp.safetensors`. The card pins the source checkpoint for provenance;
 Halogen does not convert the checkpoint at startup.
 
-### Migrate an older prebuilt package (private access)
+### Migrate an older prebuilt package
 
-If you have access to the [private Halogen Loom conversion](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom/tree/a909b3601fb0acfe103c8e49c1dcc5a907a5197b)
-whose `layers_*.safetensors` and `mtp.safetensors` are still in raw
-`[512, N, K]` expert order, sign in with `hf auth login`, download the parameter
-files, regenerate `parameter/aq.safetensors` if needed, and run
+The [legacy Halogen Loom conversion](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom/tree/a909b3601fb0acfe103c8e49c1dcc5a907a5197b)
+stores `layers_*.safetensors` and `mtp.safetensors` in raw
+`[512, N, K]` expert order. Download the parameter
+files, and use the abliterated source to build the aligned and Pixtral
+weights. Run
 `variants/pack_wmma.py` once to repack all 116 MoE tensors in-place and remove
 any obsolete `ppw2.safetensors` sidecar:
 
 ```bash
 export PACKAGE="$HOME/models/nemochonk-loom"
-python3 variants/export.py "$PACKAGE"
+export CHECKPOINT="$HOME/models/nemochonk-abliterated-source"
+hf download Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated \
+  --revision 945f590642a107e70afecc58303282876cf4a112 --local-dir "$CHECKPOINT"
+python3 variants/export.py "$PACKAGE" --variant abliterated
 hf download Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom \
   --revision a909b3601fb0acfe103c8e49c1dcc5a907a5197b \
   --include 'parameter/*' --local-dir "$PACKAGE"
-python3 packing/prep.py --checkpoint "$CHECKPOINT" --package "$PACKAGE" --only aq --force
+python3 packing/prep.py --checkpoint "$CHECKPOINT" --package "$PACKAGE" --only aq --only vision --force
 python3 variants/pack_wmma.py "$PACKAGE"
 python3 variants/pack_wmma.py "$PACKAGE" --verify-only
 ```
 
 ## Run on Halogen
 
-Use a host with the AMD GPU available and enough free unified memory
-(~80–91 GiB total for 65.5 GiB weights + 4 active 1M-context Q8_0 lanes;
-measured at 79 GiB used / 45 GiB available on a 125 GiB UMA host with
-`--pool_backing=elastic`).
-These settings target Halogen 0.23.8 (required for `draft_depth = 7`). The root
-tokenizer is for Loom. Point Halogen at `tekken/` for the original digit
-grouping and the Mistral chat template. Use token mode with
-`HALOGEN_TEMPLATE_UNCHECKED=1` because the template probe expects `<think>`
-instead of Mistral's `[THINK]`. Pass `HALOGEN_ROPE_YARN=4` alongside
+Use a host with the AMD GPU available. Allow memory for the 68.6 GiB of
+weights, the image encoder workspace, and the Q8_0 caches. The memory
+measurements below apply only to text inference before the Pixtral change.
+These settings target Halogen 0.23.8 (required for `draft_depth = 7`).
+Use package-native mode and the root tokenizer. The package renders Mistral
+v15 tool calls and separates reasoning from the answer. For image input,
+use `image_url` parts with base64 `data:` URLs, not remote URLs. A request
+can contain up to 32 image occurrences across all turns. Repeated images
+count each time. The 64 MiB compressed data limit and 4096 × 4096 image
+dimension limits still apply. Halogen
+0.23.8 can report `loom.images: false` even when image input works. With
+the abliterated package, `/v1/chat/completions` identified blue, red, and
+green 448 × 448 PNGs with the same prompt.
+
+The Loom policy supports `low`, `high` (default), and `max`.
+Halogen 0.23.8 does not forward `reasoning_effort` for Mistral, so the policy
+uses `high`. Its native API accepts only `auto` and `none` for `tool_choice`.
+If you previously installed the token-mode package, update the package files
+and replace the old `run.sh` with the command below. Remove any external
+tokenizer, template, and thinking overrides. Pass `HALOGEN_ROPE_YARN=4` alongside
 `HALOGEN_CTX=1048576` to satisfy Halogen 0.23.8's entrypoint context guard
 (`flash_serve-loom` ignores it and uses the package's native context).
 
@@ -137,25 +159,27 @@ podman run --rm --device /dev/kfd --device /dev/dri --group-add keep-groups \
   --security-opt seccomp=unconfined -p 127.0.0.1:8731:8731 \
   -v "$PACKAGE:/models/nemochonk:ro" \
   -e HALOGEN_CHECKPOINT=/models/nemochonk \
-  -e HALOGEN_TOKENIZER=/models/nemochonk/tekken \
-  -e HALOGEN_LOOM_PRESET=chat -e HALOGEN_LOOM_MODE=token \
-  -e HALOGEN_LOOM_SAMPLER=1 -e HALOGEN_ENABLE_THINKING=0 \
-  -e HALOGEN_TEMPLATE_UNCHECKED=1 \
+  -e HALOGEN_LOOM_PRESET=chat -e HALOGEN_LOOM_MODE=native \
   -e HALOGEN_CTX=1048576 -e HALOGEN_ROPE_YARN=4 -e HALOGEN_KV_SLOTS=4 \
   -e HALOGEN_MAX_TOKENS_DEFAULT=8192 -e HALOGEN_MAX_TOKENS_CAP=65536 \
   ghcr.io/peonist-ai/halogen-flash-server:0.23.8
 ```
 
-Check a real completion, not just `/health`:
+Check that `/health` reports native mode and `mistral_v15` in `loom`.
+Then check that the response has a structured `tool_calls` entry for `capital`
+instead of a call in the answer text:
 
 ```bash
 curl -fsS http://127.0.0.1:8731/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"Quat3rnion/nemochonk","messages":[{"role":"user","content":"What is the capital of France?"}],"temperature":0,"max_tokens":64}'
+  -d '{"model":"Quat3rnion/nemochonk","messages":[{"role":"user","content":"Look up the capital of France."}],
+       "tools":[{"type":"function","function":{"name":"capital","parameters":{"type":"object","properties":{"country":{"type":"string"}},"required":["country"]}}}],
+       "tool_choice":"auto","temperature":0,"max_tokens":1024}'
 ```
 
 ## Evidence
 
+These measurements use the previous token-mode setup, not the native chat policy.
 Halogen 0.23.8, Radeon 8060S (gfx1151, 125 GiB UMA), greedy (`temperature = 0`)
 and sampling (`--sampler=1`), uncached requests, `rows = 4`,
 `context_capacity = 1,048,576`, `draft_depth = 7` (hybrid 6-gram + MTP),

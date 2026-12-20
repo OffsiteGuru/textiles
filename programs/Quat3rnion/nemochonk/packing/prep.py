@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Reproduce the 31 external parameter files of the NemoChonk Nano package.
+"""Reproduce the 32 external parameter files of the NemoChonk Nano package.
 
 Usage:
     python prep.py --checkpoint DIR --package DIR [options]
 
 ``DIR`` for ``--checkpoint`` is a local directory that already holds the pinned
 checkpoint: the four ``consolidated-*.safetensors`` shards,
-``consolidated.safetensors.index.json``, and (for the edit-hash check)
-``edits.json``.  Nothing is downloaded.
+``consolidated.safetensors.index.json``, and (for an edited checkpoint)
+``edits.json``. Nothing is downloaded.
 
 ``DIR`` for ``--package`` is the Loom package directory.  The parameter files
 are written to ``<package>/parameter/``.  The groups ``q4``, ``n16`` and ``aq``
 are derived from the bindings in ``<package>/program/llm.loom``, so that file
-must already be present for the full 31-file build.
+and ``program/vision_encoder.loom`` must be present for the full build.
 
-Groups (31 files)::
+Groups (32 files)::
 
     trunk    io.safetensors, layers_00..66.safetensors        (13, BF16)
     index    index.safetensors                                  (1)
@@ -23,6 +23,7 @@ Groups (31 files)::
     n16      n16.safetensors                                    (1, tiled BF16)
     draftq   draftq.safetensors                                 (1, Q4_0)
     aq       aq.safetensors                                     (1, aligned Q4)
+    vision   vision.safetensors                                 (1, BF16 Pixtral)
 
 Examples:
     python prep.py --checkpoint ~/ckpts/nemochonk --package pkg
@@ -36,17 +37,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from loompack import build, checkpoint, stio  # noqa: E402
+from loompack import build, checkpoint  # noqa: E402
 
-#: group name -> (needs llm.loom?, builder(ckpt, param_dir, llm_src, force))
+#: group name -> (binding source, builder(ckpt, param_dir, source, force))
 GROUPS = {
-    "trunk":  (False, lambda c, p, l, f: build.build_trunk(c, p, force=f)),
-    "index":  (False, lambda c, p, l, f: build.build_index(c, p, force=f)),
-    "mtp":    (False, lambda c, p, l, f: build.build_mtp(c, p, force=f)),
-    "q4":     (True,  lambda c, p, l, f: build.build_q4(c, p, l, force=f)),
-    "n16":    (True,  lambda c, p, l, f: build.build_n16(c, p, l, force=f)),
-    "draftq": (False, lambda c, p, l, f: build.build_draftq(c, p, force=f)),
-    "aq":     (True,  lambda c, p, l, f: build.build_aq(c, p, l, force=f)),
+    "trunk":  (None, build.build_trunk),
+    "index":  (None, build.build_index),
+    "mtp":    (None, build.build_mtp),
+    "q4":     ("llm.loom", build.build_q4),
+    "n16":    ("llm.loom", build.build_n16),
+    "draftq": (None, build.build_draftq),
+    "aq":     ("llm.loom", build.build_aq),
+    "vision": ("vision_encoder.loom", build.build_vision),
 }
 
 ALL_FILES = [
@@ -59,6 +61,7 @@ ALL_FILES = [
     "n16.safetensors",
     "draftq.safetensors",
     "aq.safetensors",
+    "vision.safetensors",
 ]
 
 
@@ -78,7 +81,7 @@ def _parse_args(argv):
     ap.add_argument("--no-verify-edits", action="store_true",
                     help="skip the edits.json SHA-256 integrity check")
     ap.add_argument("--list", action="store_true",
-                    help="print the 31 file names and exit")
+                    help="print the parameter file names and exit")
     args = ap.parse_args(argv)
     if args.list:
         return args
@@ -102,16 +105,16 @@ def main(argv=None):
 
     param_dir = args.package / "parameter"
     param_dir.mkdir(parents=True, exist_ok=True)
-    llm_path = args.package / "program" / "llm.loom"
-
-    need_llm = any(GROUPS[g][0] for g in selected)
-    llm_src = None
-    if need_llm:
-        if not llm_path.is_file():
-            print(f"prep: {llm_path} is required for groups "
-                  f"{[g for g in selected if GROUPS[g][0]]}", file=sys.stderr)
+    sources = {}
+    for group in selected:
+        name = GROUPS[group][0]
+        if not name or name in sources:
+            continue
+        path = args.package / "program" / name
+        if not path.is_file():
+            print(f"prep: {path} is required for {group}", file=sys.stderr)
             return 2
-        llm_src = llm_path.read_text()
+        sources[name] = path.read_text()
 
     with checkpoint.Checkpoint(args.checkpoint) as ckpt:
         if not args.no_verify_edits and ckpt.edits:
@@ -119,8 +122,9 @@ def main(argv=None):
             print(f"prep: verified {n} edited tensors against edits.json", flush=True)
         total = 0
         for group in selected:
-            _needs, builder = GROUPS[group]
-            written = builder(ckpt, param_dir, llm_src, args.force)
+            name, builder = GROUPS[group]
+            bindings = (sources[name],) if name else ()
+            written = builder(ckpt, param_dir, *bindings, force=args.force)
             total += len(written)
             for path in written:
                 print(f"prep: wrote {path.name} ({path.stat().st_size} bytes)", flush=True)

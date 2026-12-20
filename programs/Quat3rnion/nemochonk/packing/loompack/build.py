@@ -1,7 +1,7 @@
-"""Build the 31 external parameter files of the NemoChonk Nano package.
+"""Build the 32 external parameter files of the NemoChonk Nano package.
 
 Every file is derived from two inputs only: the pinned checkpoint directory and
-(the program-bound files) the generated ``program/llm.loom`` already in the
+(for program-bound files) the Loom sources already in the
 package.  Nothing is downloaded and no side manifest is vendored; the routed
 experts, the indexer set and the MTP set are filters over the checkpoint index,
 and the Q4 / aligned-Q4 / n16 target sets are the bindings the program itself
@@ -16,10 +16,12 @@ File groups
 ``n16``                          lossless tile re-index of packed prefill weights
 ``draftq``                       Q4_0 of the three MTP proposal projections
 ``aq``                           aligned re-pack of the large Q4 projections
+``vision``                       BF16 Pixtral encoder, merger and adapter
 """
 
 import re
 from functools import partial
+from math import prod
 
 from . import stio, checkpoint, numeric
 
@@ -96,6 +98,20 @@ def build_trunk(ckpt, param_dir, force=False):
                             _plan_trunk(ckpt, group), force)
         written.append(p)
     return written
+
+
+def build_vision(ckpt, param_dir, encoder, force=False):
+    """Preserve the BF16 tensors in the image component's binding order."""
+    bindings = re.findall(_BIND + r'\s*:\s*view<(\d+)xi8>', encoder)
+    if not bindings or len(bindings) != len(re.findall(_BIND, encoder)):
+        raise ValueError("Expected fixed-size Pixtral weight bindings")
+    if len(dict(bindings)) != len(bindings):
+        raise ValueError("Duplicate Pixtral weight binding")
+    entries = _plan_copy(ckpt, [name for name, _ in bindings])
+    for (name, dtype, shape, _), (_, size) in zip(entries, bindings):
+        if dtype != "BF16" or 2 * prod(shape) != int(size):
+            raise ValueError(f"{name}: expected {size} bytes of BF16 Pixtral weights")
+    return [stio.write_file(param_dir / "vision.safetensors", entries, force)]
 
 
 def build_index(ckpt, param_dir, force=False):
