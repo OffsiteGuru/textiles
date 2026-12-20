@@ -7,7 +7,43 @@ Strix Halo (Ryzen AI Max, gfx1151) made by Peonist.
 textiles is the program library for Halogen Arena. Each folder under
 `programs/` is one Loom text package that halogen can serve as is.
 
-## Run a program on halogen
+## Install and run a program
+
+Use Python 3.11 or later, Git, the Hugging Face CLI (`hf`), and Podman.
+For private weights, run `hf auth login` first. Check the program README
+for license terms and disk and memory requirements.
+
+```bash
+python3 tools/install.py --list
+python3 tools/install.py --run
+```
+
+The installer reads the catalog from this checkout's `origin` and current
+branch. Use `--repo URL` and `--ref BRANCH` to change them. Select a
+`User/Model` by number, or pass the ID directly:
+
+```bash
+python3 tools/install.py User/Model --dest "$HOME/models"
+```
+
+Without `--run`, the installer prints the path to `run.sh`. Run that file
+to start Halogen on `127.0.0.1:8731`. The default install directory is
+`~/models/textiles/User/Model`. Choose a new directory outside the checkout.
+The installer does not replace an existing installation.
+
+The installer uses the `chat` preset and downloads only the model parameter
+files from `@prepared/`. It does not convert source checkpoints. By default,
+`model.json` supplies the Hugging Face repository and revision in
+`origins.prepared`. To specify a replacement in a program README, put
+`Prepared weights: User/Repo@SHA` on its own line with the full 40-character
+commit ID. `--weights User/Repo@SHA` overrides both. Use only trusted
+programs and weights that match the program's layout.
+
+NemoChonk requires 31 files with coalesced expert weights. The installer
+rejects its older conversion-only revision. Use a compatible prepared pin
+when available.
+
+## Run a prepared program manually
 
 A program folder is a Loom package: a `model.json` and the files it names.
 Mount the folder and name it as the checkpoint:
@@ -33,6 +69,7 @@ programs/<author>/<program>/   one Loom package per folder
   program/*.loom               the program source
   provenance.json              authors, license, sources, weights
 tools/check.sh                 the checks every pull request runs
+tools/install.py               interactive installer and Halogen launcher
 ```
 
 Weights are never stored here. A package names its weights by their upstream

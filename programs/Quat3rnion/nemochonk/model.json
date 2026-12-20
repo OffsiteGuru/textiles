@@ -1,0 +1,208 @@
+{
+  "schema_version": 1,
+  "model": {
+    "id": "Quat3rnion/nemochonk",
+    "name": "NemoChonk Nano 95B-A7B Preview (abliterated)"
+  },
+  "origins": {
+    "prepared": {
+      "kind": "hf",
+      "repository": "Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom",
+      "revision": "a909b3601fb0acfe103c8e49c1dcc5a907a5197b"
+    },
+    "checkpoint": {
+      "kind": "hf",
+      "repository": "Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated",
+      "revision": "945f590642a107e70afecc58303282876cf4a112"
+    }
+  },
+  "services": {
+    "chat": {
+      "kind": "text",
+      "version": 1
+    }
+  },
+  "programs": {
+    "source": {
+      "inputs": [
+        {
+          "path": "program/prepare.loom",
+          "data": [
+            "weights.loom",
+            "llm_config.json"
+          ]
+        },
+        "program/control.loom",
+        "program/storage.loom",
+        "program/service.loom"
+      ],
+      "libraries": [
+        "program/llm.loom"
+      ]
+    }
+  },
+  "variants": {
+    "native": {
+      "services": {
+        "chat": {
+          "programs": [
+            "source"
+          ],
+          "config": {
+            "llm.card": true
+          },
+          "parameters": {
+            "model": {
+              "origin": "@prepared/",
+              "files": [
+                {
+                  "path": "parameter/io.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/layers_00.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/layers_06.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/layers_12.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/layers_18.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/layers_24.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/layers_30.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/layers_36.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/layers_42.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/layers_48.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/layers_54.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/layers_60.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/layers_66.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/q4_io.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/q4_layers_00.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/q4_layers_06.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/q4_layers_12.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/q4_layers_18.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/q4_layers_24.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/q4_layers_30.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/q4_layers_36.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/q4_layers_42.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/q4_layers_48.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/q4_layers_54.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/q4_layers_60.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/q4_layers_66.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/index.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/mtp.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/n16.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/draftq.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "parameter/aq.safetensors",
+                  "format": "safetensors"
+                }
+              ]
+            }
+          },
+          "tokenizers": {
+            "text": "tokenizer.json"
+          }
+        }
+      }
+    }
+  },
+  "presets": {
+    "chat": {
+      "service": "chat",
+      "variant": "native",
+      "programs": "source",
+      "execution": {
+        "rows": 4,
+        "context_capacity": 1048576,
+        "prefill_capacity": 4096,
+        "max_tokens": 128,
+        "prefix_cache_capacity": 0,
+        "session_cache_capacity": 0,
+        "draft_depth": 7
+      }
+    }
+  }
+}
