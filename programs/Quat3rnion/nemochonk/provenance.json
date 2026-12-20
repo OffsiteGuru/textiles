@@ -57,7 +57,7 @@
   "third_party_files": [
     {
       "path": "tokenizer.json",
-      "changes": "Keep tool and reasoning markers 9 and 32 through 35 in decoded text.",
+      "changes": "Keep tool and reasoning markers 9 and 32 through 35 in decoded text. Use a left-grouping numeric split because the native Loom regex parser does not support Tekken's positive lookahead.",
       "source": "https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated/blob/945f590642a107e70afecc58303282876cf4a112/tekken.json",
       "license": "Mistral 5 Ecosystem Open-Weight License"
     },
@@ -143,5 +143,5 @@
     }
   ],
   "loom_version": "0.3.0",
-  "tested_with": "halogen-flash-server 0.23.8 (abliterated, native Mistral v15, structured tools, Pixtral RGB image checks, 4x1M context, draft_depth=7, gfx1151); stock weights checked against the same program bindings"
+  "tested_with": "halogen-flash-server 0.23.10 (stock, native Mistral v15, four 517751-token digit retrieval checks, structured tools, Responses API, Pixtral RGB, 4x1M context, draft_depth=7, gfx1151); 0.23.8 (abliterated, before the digit fix)"
 }

@@ -145,6 +145,25 @@ dimension limits still apply. Halogen
 the abliterated package, `/v1/chat/completions` identified blue, red, and
 green 448 × 448 PNGs with the same prompt.
 
+### Numeric prompts
+
+Native chat groups ASCII digits in threes from the right, as Tekken does.
+For example, `1771` becomes `1 | 771`, not `177 | 1`. The program adjusts
+the input token IDs after encoding each text segment. It does not change
+the token count, image positions, or generated text.
+
+Keep the root `tokenizer.json` in place. The Loom regex parser in Halogen
+0.23.10 rejects the positive lookahead in the upstream digit rule
+([Halogen #335](https://github.com/peonist-ai/halogen-flash-server/issues/335)).
+The API's `/tokenize` and `/v1/completions` routes do not use the native
+chat adjustment. They still group digits from the left with the root file.
+
+The program leaves non-ASCII numbers unchanged. It also skips ASCII runs
+next to non-ASCII numeric characters or tokens that could contain one.
+These inputs can differ from Tekken. To check the tables, text prompts and
+image boundaries, run `python3 tools/test-nemochonk-digits.py` from the
+repository root with Loom 0.3.0 on `PATH` and `tokenizers` installed.
+
 The Loom policy supports `low`, `high` (default), and `max`.
 Halogen 0.23.8 does not forward `reasoning_effort` for Mistral, so the policy
 uses `high`. Its native API accepts only `auto` and `none` for `tool_choice`.
