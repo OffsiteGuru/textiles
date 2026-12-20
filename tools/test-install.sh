@@ -9,8 +9,11 @@ mkdir -p repo/programs/User/Model/program
 echo source >repo/programs/User/Model/program/main.loom
 cat >repo/programs/User/Model/model.json <<'EOF'
 {
-  "model": {"id":"User/Model"},
-  "origins": {"prepared":{"kind":"hf","repository":"User/Ready","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+  "model": {"id":"User/Model", "name":"Example Model"},
+  "origins": {
+    "prepared":{"kind":"hf","repository":"User/Ready","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    "checkpoint":{"kind":"hf","repository":"User/Source","revision":"1111111111111111111111111111111111111111"}
+  },
   "presets":{"chat":{"variant":"native","service":"chat"}},
   "variants":{"native":{"services":{"chat":{"parameters":{"model":{
     "origin":"@prepared/","files":[{"path":"parameter/a.safetensors"}]
@@ -35,6 +38,54 @@ grep -F '1) User/Model' menu
 test -f models/User/Model/program/main.loom
 test -s models/User/Model/parameter/a.safetensors
 grep -F 'HALOGEN_CHECKPOINT=/models/package' models/User/Model/run.sh
+
+# Multi-variant model (stock + abliterated) installs side-by-side and supports interactive & CLI selection.
+mkdir -p repo/programs/User/Multi/program
+echo source >repo/programs/User/Multi/program/main.loom
+cat >repo/programs/User/Multi/model.json <<'EOF'
+{
+  "model": {"id":"User/Multi", "name":"Multi Model"},
+  "origins": {
+    "prepared":{"kind":"hf","repository":"User/Multi-Stock","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    "checkpoint":{"kind":"hf","repository":"User/Multi-Source","revision":"1111111111111111111111111111111111111111"},
+    "prepared_abliterated":{"kind":"hf","repository":"User/Multi-Abl","revision":"cccccccccccccccccccccccccccccccccccccccc"},
+    "checkpoint_abliterated":{"kind":"hf","repository":"User/Multi-Abl-Source","revision":"2222222222222222222222222222222222222222"}
+  },
+  "presets":{"chat":{"variant":"native","service":"chat"}},
+  "variants":{"native":{"services":{"chat":{"parameters":{"model":{
+    "origin":"@prepared/","files":[{"path":"parameter/a.safetensors"}]
+  }}}}}}
+}
+EOF
+git -C repo add programs
+git -C repo -c user.name=test -c user.email=test@example.org commit -qm 'multi variant'
+cat >hf <<'EOF'
+#!/usr/bin/env bash
+set -eu
+echo "$2@$5" >"$PWD/last_hf"
+mkdir -p "$7/parameter"
+echo weights >"$7/parameter/a.safetensors"
+EOF
+chmod +x hf
+# Default (non-interactive) selects stock into User/Multi
+"${cli[@]}" User/Multi --dest multi
+grep -Fx 'User/Multi-Stock@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' last_hf
+test -s multi/User/Multi/parameter/a.safetensors
+# --variant abliterated installs side-by-side into User/Multi-abliterated and rewrites origins
+"${cli[@]}" User/Multi --dest multi --variant abliterated
+grep -Fx 'User/Multi-Abl@cccccccccccccccccccccccccccccccccccccccc' last_hf
+test -s multi/User/Multi-abliterated/parameter/a.safetensors
+grep -F 'User/Multi-Abl' multi/User/Multi-abliterated/model.json
+grep -F 'Multi Model (abliterated)' multi/User/Multi-abliterated/model.json
+# Interactive selection of variant 2 (abliterated)
+printf '2\n2\n' | "${cli[@]}" --dest multi-interactive >menu2
+grep -F '1=stock (default), 2=abliterated' menu2
+test -s multi-interactive/User/Multi-abliterated/parameter/a.safetensors
+# Unknown variant fails cleanly
+if "${cli[@]}" User/Multi --dest multi-bad --variant bogus 2>verr; then
+    exit 1
+fi
+grep -F "Unknown variant 'bogus'" verr
 
 # A README can supply a replacement prepared pin. Do not publish a partial install.
 cat >hf <<'EOF'
