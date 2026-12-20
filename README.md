@@ -24,24 +24,33 @@ branch. Use `--repo URL` and `--ref BRANCH` to change them. Select a
 
 ```bash
 python3 tools/install.py User/Model --dest "$HOME/models"
+python3 tools/install.py Quat3rnion/nemochonk --variant stock
+python3 tools/install.py Quat3rnion/nemochonk --variant abliterated
 ```
 
 Without `--run`, the installer prints the path to `run.sh`. Run that file
 to start Halogen on `127.0.0.1:8731`. The default install directory is
-`~/models/textiles/User/Model`. Choose a new directory outside the checkout.
-The installer does not replace an existing installation.
+`~/models/textiles/User/Model` (or `~/models/textiles/User/Model-<variant>`
+for a non-default weight variant, so variants can be installed side by side).
+Choose a new directory outside the checkout. The installer does not replace an
+existing installation.
 
 The installer uses the `chat` preset and downloads only the model parameter
 files from `@prepared/`. It does not convert source checkpoints. By default,
 `model.json` supplies the Hugging Face repository and revision in
-`origins.prepared`. To specify a replacement in a program README, put
+`origins.prepared`. Programs that offer multiple prepared weight flavors
+declare additional `origins.prepared_<variant>` entries (for example,
+`stock` and `abliterated`), selectable interactively or via `--variant`. To
+specify a replacement default pin in a program README, put
 `Prepared weights: User/Repo@SHA` on its own line with the full 40-character
 commit ID. `--weights User/Repo@SHA` overrides both. Use only trusted
 programs and weights that match the program's layout.
 
-NemoChonk requires 31 files with coalesced expert weights. The installer
-rejects its older conversion-only revision. Use a compatible prepared pin
-when available.
+NemoChonk requires 31 files with in-place coalesced expert weights. It defaults
+to the public `stock` checkpoint (`mistralai/NemoChonk-Nano-95B-A7B-Preview`)
+and also supports `--variant abliterated` (private prepared weights; run
+`hf auth login` first). The installer rejects its older 32-file conversion-only
+revision.
 
 ## Run a prepared program manually
 

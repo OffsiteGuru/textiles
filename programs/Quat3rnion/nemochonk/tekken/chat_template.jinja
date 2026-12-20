@@ -1,1 +1,115 @@
-{{ bos_token }}{% for m in messages %}{% if m.content is string %}{% set c=m.content %}{% else %}{% for b in m.content %}{% if b.type != 'text' or b.text is not string %}{{ raise_exception('text blocks only') }}{% endif %}{% endfor %}{% set c=m.content|map(attribute='text')|join('') %}{% endif %}{% if m.role == 'system' %}{{ '[SYSTEM_PROMPT]' + c + '[/SYSTEM_PROMPT]' }}{% elif m.role == 'user' %}{{ '[INST]' + c + '[/INST]' }}{% elif m.role == 'assistant' %}{{ '[THINK][/THINK]' + c + eos_token }}{% else %}{{ raise_exception('unsupported role') }}{% endif %}{% endfor %}{% if add_generation_prompt %}{{ '[THINK]' if enable_thinking|default(false) else '[THINK][/THINK]' }}{% endif %}
+{{- bos_token -}}
+{%- set has_tools = tools is defined and tools is not none and tools | length > 0 -%}
+{%- set has_first_sys = messages | length > 0 and messages[0].role == 'system' -%}
+{%- if has_tools -%}
+  {{- '[SYSTEM_PROMPT]' -}}
+  {%- if has_first_sys -%}
+    {%- set m0 = messages[0] -%}
+    {%- if m0.content is string -%}
+      {{- m0.content -}}
+    {%- elif m0.content is not none -%}
+      {%- for b in m0.content -%}
+        {%- if b.type != 'text' or b.text is not string -%}
+          {{- raise_exception('text blocks only') -}}
+        {%- endif -%}
+      {%- endfor -%}
+      {{- m0.content | map(attribute='text') | join('') -}}
+    {%- endif -%}
+    {{- '\n\n' -}}
+  {%- endif -%}
+  {{- '# Tools\n\nYou have access to the following tools:\n\n<tools>' -}}
+  {%- for tool in tools -%}
+    {%- set fn = tool.function if (tool.function is defined and tool.function is mapping) else tool -%}
+    {{- '\n<function>\n<name>' ~ fn.name ~ '</name>' -}}
+    {%- if fn.description is defined and fn.description -%}
+      {{- '\n<description>' ~ (fn.description | trim) ~ '</description>' -}}
+    {%- endif -%}
+    {{- '\n<parameters>' -}}
+    {%- if fn.parameters is defined and fn.parameters is mapping -%}
+      {%- if fn.parameters.properties is defined and fn.parameters.properties is mapping -%}
+        {%- for pname, pspec in fn.parameters.properties | items -%}
+          {{- '\n<parameter>\n<name>' ~ pname ~ '</name>' -}}
+          {%- if pspec is mapping -%}
+            {%- if pspec.type is defined -%}
+              {{- '\n<type>' ~ (pspec.type if pspec.type is string else (pspec.type | tojson)) ~ '</type>' -}}
+            {%- endif -%}
+            {%- if pspec.description is defined and pspec.description -%}
+              {{- '\n<description>' ~ (pspec.description | trim) ~ '</description>' -}}
+            {%- endif -%}
+            {%- for sk, sv in pspec | items -%}
+              {%- if sk not in ['type', 'description'] -%}
+                {{- '\n<' ~ sk ~ '>' ~ (sv if sv is string else (sv | tojson)) ~ '</' ~ sk ~ '>' -}}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {{- '\n</parameter>' -}}
+        {%- endfor -%}
+      {%- endif -%}
+      {%- if fn.parameters.required is defined and fn.parameters.required -%}
+        {{- '\n<required>' ~ (fn.parameters.required | tojson) ~ '</required>' -}}
+      {%- endif -%}
+    {%- endif -%}
+    {{- '\n</parameters>\n</function>' -}}
+  {%- endfor -%}
+  {{- '\n</tools>\n\nTo invoke one or more tools, start your response immediately with <tool_call> XML blocks using ONLY this exact format:\n\n<tool_call>\n<function=example_function_name>\n<parameter=example_parameter_1>\nvalue_1\n</parameter>\n<parameter=example_parameter_2>\nvalue_2\n</parameter>\n</function>\n</tool_call>\n\nRules:\n- Start directly with <tool_call> with no text before it when calling tools.\n- Never use native control tokens or raw JSON function calls; ALWAYS use <tool_call><function=...><parameter=...></parameter></function></tool_call> XML tags.\n- For multiple or parallel tool calls, output consecutive <tool_call>...</tool_call> blocks one after another.\n- Pass every required parameter inside <parameter=name>...</parameter> tags (use valid JSON inside the tag for object or array parameters).\n- When no tool is needed, reply normally in plain text without <tool_call> tags.[/SYSTEM_PROMPT]' -}}
+{%- endif -%}
+{%- for m in messages -%}
+  {%- if loop.first and has_tools and has_first_sys -%}
+  {%- else -%}
+    {%- if m.content is none or m.content is not defined -%}
+      {%- set c = '' -%}
+    {%- elif m.content is string -%}
+      {%- set c = m.content -%}
+    {%- else -%}
+      {%- for b in m.content -%}
+        {%- if b.type != 'text' or b.text is not string -%}
+          {{- raise_exception('text blocks only') -}}
+        {%- endif -%}
+      {%- endfor -%}
+      {%- set c = m.content | map(attribute='text') | join('') -%}
+    {%- endif -%}
+    {%- if m.role == 'system' -%}
+      {{- '[SYSTEM_PROMPT]' ~ c ~ '[/SYSTEM_PROMPT]' -}}
+    {%- elif m.role == 'user' -%}
+      {{- '[INST]' ~ c ~ '[/INST]' -}}
+    {%- elif m.role == 'assistant' -%}
+      {%- set rc = m.reasoning_content if (m.reasoning_content is defined and m.reasoning_content is string) else '' -%}
+      {{- '[THINK]' ~ rc ~ '[/THINK]' ~ c -}}
+      {%- if m.tool_calls is defined and m.tool_calls -%}
+        {%- for tc in m.tool_calls -%}
+          {%- set fn = tc.function if (tc.function is defined and tc.function is mapping) else tc -%}
+          {%- if c or not loop.first -%}
+            {{- '\n' -}}
+          {%- endif -%}
+          {{- '<tool_call>\n<function=' ~ fn.name ~ '>' -}}
+          {%- if fn.arguments is mapping -%}
+            {%- for k, v in fn.arguments | items -%}
+              {{- '\n<parameter=' ~ k ~ '>\n' -}}
+              {{- v if v is string else (v | tojson) -}}
+              {{- '\n</parameter>' -}}
+            {%- endfor -%}
+          {%- elif fn.arguments is string and fn.arguments -%}
+            {{- '\n' ~ fn.arguments -}}
+          {%- endif -%}
+          {{- '\n</function>\n</tool_call>' -}}
+        {%- endfor -%}
+      {%- endif -%}
+      {{- eos_token -}}
+    {%- elif m.role == 'tool' -%}
+      {%- if loop.first or messages[loop.index0 - 1].role != 'tool' -%}
+        {{- '[INST]' -}}
+      {%- else -%}
+        {{- '\n' -}}
+      {%- endif -%}
+      {{- '<tool_response>\n' ~ c ~ '\n</tool_response>' -}}
+      {%- if loop.last or messages[loop.index0 + 1].role != 'tool' -%}
+        {{- '[/INST]' -}}
+      {%- endif -%}
+    {%- else -%}
+      {{- raise_exception('unsupported role') -}}
+    {%- endif -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+  {{- '[THINK]' if enable_thinking | default(false) else '[THINK][/THINK]' -}}
+{%- endif -%}

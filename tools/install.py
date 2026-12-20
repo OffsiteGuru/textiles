@@ -13,6 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 NEMO = "Quat3rnion/nemochonk"
 LEGACY = "a909b3601fb0acfe103c8e49c1dcc5a907a5197b"
+HALOGEN_0238_DIGEST = "@sha256:a6ac727a73fbadae8cf9333d8ef8c3f0d7036e2d25a28a07a8f56f964b112621"
 
 
 def git_default(*args):
@@ -31,6 +32,28 @@ def catalog(repo, ref, checkout):
                   if re.fullmatch(r"programs/[\w-][\w.-]*/[\w-][\w.-]*/model\.json", path))
 
 
+def weight_variants(card):
+    """Return ordered {variant_name: origin_dict} declared in card['origins'].
+
+    Single-origin cards return {'default': origins['prepared']}.
+    Cards declaring additional `prepared_<name>` origins return
+    {'stock': origins['prepared'], '<name>': origins['prepared_<name>'], ...}.
+    """
+    origins = card.get("origins") or {}
+    if "prepared" not in origins:
+        raise ValueError("Expected origins.prepared in model.json")
+    extras = {}
+    for key in sorted(origins):
+        if key.startswith("prepared_"):
+            name = key[len("prepared_"):]
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or name in ("stock", "default"):
+                raise ValueError(f"Invalid prepared variant origin key: {key}")
+            extras[name] = origins[key]
+    if not extras:
+        return {"default": origins["prepared"]}
+    return {"stock": origins["prepared"], **extras}
+
+
 def select(models):
     for i, model in enumerate(models, 1):
         print(f"{i}) {model}")
@@ -44,7 +67,34 @@ def select(models):
             return models[int(answer) - 1]
 
 
-def weights(card, override):
+def select_variant(variants, requested, interactive):
+    names = list(variants)
+    default_name = names[0]
+    if requested:
+        if requested in variants:
+            return requested
+        if requested in ("stock", "default") and len(names) == 1:
+            return default_name
+        raise ValueError(f"Unknown variant '{requested}'. Available: {', '.join(names)}")
+    if len(names) == 1 or not interactive:
+        return default_name
+    choices = ", ".join(
+        f"{i}={name} (default)" if i == 1 else f"{i}={name}"
+        for i, name in enumerate(names, 1)
+    )
+    while True:
+        answer = input(f"Select weights variant [{choices}] (q to quit): ").strip()
+        if answer == "q":
+            sys.exit()
+        if not answer:
+            return default_name
+        if answer in variants:
+            return answer
+        if answer.isdecimal() and 1 <= int(answer) <= len(names):
+            return names[int(answer) - 1]
+
+
+def weights(card, origin, override):
     preset = card["presets"]["chat"]
     service = card["variants"][preset["variant"]]["services"][preset["service"]]
     params = service["parameters"]["model"]
@@ -53,7 +103,6 @@ def weights(card, override):
     if override:
         repo, _, revision = override.partition("@")
     else:
-        origin = card["origins"]["prepared"]
         if origin["kind"] != "hf":
             raise ValueError("Expected a Hugging Face prepared origin")
         repo, revision = origin["repository"], origin["revision"]
@@ -75,11 +124,12 @@ def launch(model, dest):
     tag = ":latest"
     env = ["HALOGEN_CHECKPOINT=/models/package", "HALOGEN_LOOM_PRESET=chat"]
     if model == NEMO:
-        tag = "@sha256:2a239d9f167f7e00a8de62c1b05065e11d2b98f41277b990756482cde08136d1"
+        tag = HALOGEN_0238_DIGEST
         env += ["HALOGEN_TOKENIZER=/models/package/tekken", "HALOGEN_LOOM_MODE=token",
-                "HALOGEN_LOOM_SAMPLER=0", "HALOGEN_ENABLE_THINKING=0",
-                "HALOGEN_TEMPLATE_UNCHECKED=1", "HALOGEN_MAX_TOKENS_DEFAULT=64",
-                "HALOGEN_MAX_TOKENS_CAP=128"]
+                "HALOGEN_LOOM_SAMPLER=1", "HALOGEN_ENABLE_THINKING=0",
+                "HALOGEN_TEMPLATE_UNCHECKED=1", "HALOGEN_CTX=1048576",
+                "HALOGEN_ROPE_YARN=4", "HALOGEN_KV_SLOTS=4",
+                "HALOGEN_MAX_TOKENS_DEFAULT=8192", "HALOGEN_MAX_TOKENS_CAP=65536"]
     cmd = ["podman", "run", "--rm", "--device", "/dev/kfd", "--device", "/dev/dri",
            "--group-add", "keep-groups", "--security-opt", "seccomp=unconfined",
            "-p", "127.0.0.1:8731:8731", "-v", f"{dest}:/models/package:ro"]
@@ -88,10 +138,7 @@ def launch(model, dest):
     return cmd + [image + tag]
 
 
-def install(checkout, model, args):
-    dest = (args.dest / model).resolve()
-    if dest.is_relative_to(ROOT) or dest.exists() or ":" in str(dest):
-        raise ValueError(f"Choose a new location outside the repository: {dest}")
+def install(checkout, model, args, interactive=False):
     folder = f"programs/{model}"
     subprocess.run(["git", "-C", checkout, "restore", "--source=HEAD", "--worktree",
                     "--", folder], check=True)
@@ -101,15 +148,34 @@ def install(checkout, model, args):
     card = json.loads((src / "model.json").read_text())
     if card["model"]["id"] != model:
         raise ValueError("Card ID does not match program folder")
+
+    variants = weight_variants(card)
+    default_variant = next(iter(variants))
     override = args.weights
+    if override and args.variant:
+        raise ValueError("Specify either --variant or --weights, not both")
+    if override:
+        variant = default_variant
+        origin = variants[variant]
+    else:
+        variant = select_variant(variants, args.variant, interactive)
+        origin = variants[variant]
+
     readme = src / "README.md"
-    if not override and readme.is_file():
+    if not override and variant == default_variant and readme.is_file():
         # Do not guess from example commands or links to source checkpoints.
         pin = re.search(r"^Prepared weights: (\S+)$", readme.read_text(), re.MULTILINE)
         if pin:
             override = pin[1]
-    repo, revision, paths = weights(card, override)
-    print(f"{model}: {len(paths)} files from {repo}@{revision}", flush=True)
+
+    dest_rel = model if variant == default_variant else f"{model}-{variant}"
+    dest = (args.dest / dest_rel).resolve()
+    if dest.is_relative_to(ROOT) or dest.exists() or ":" in str(dest):
+        raise ValueError(f"Choose a new location outside the repository: {dest}")
+
+    repo, revision, paths = weights(card, origin, override)
+    label = f"{model} ({variant})" if len(variants) > 1 and not override else model
+    print(f"{label}: {len(paths)} files from {repo}@{revision}", flush=True)
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         package = Path(tmp) / "package"
@@ -122,9 +188,16 @@ def install(checkout, model, args):
             file = package / path
             if not file.is_file() or not file.stat().st_size:
                 raise ValueError(f"Missing weight: {path}")
-        if override:
+        if override or variant != default_variant:
             card.setdefault("origins", {})["prepared"] = {
                 "kind": "hf", "repository": repo, "revision": revision}
+            if variant != default_variant:
+                ckpt_key = f"checkpoint_{variant}"
+                if ckpt_key in card["origins"]:
+                    card["origins"]["checkpoint"] = card["origins"][ckpt_key]
+                name = card.get("model", {}).get("name")
+                if name and f"({variant})" not in name:
+                    card["model"]["name"] = f"{name} ({variant})"
             (package / "model.json").write_text(json.dumps(card, indent=2) + "\n")
         runner = package / "run.sh"
         runner.write_text("#!/bin/sh\nexec " + shlex.join(launch(model, dest)) + "\n")
@@ -144,6 +217,7 @@ def main():
     parser.add_argument("--dest", type=Path, default=Path.home() / "models/textiles")
     parser.add_argument("--list", action="store_true", help="print available User/Model IDs")
     parser.add_argument("model", nargs="?", help="User/Model (default: interactive menu)")
+    parser.add_argument("--variant", help="prepared weight variant (e.g. stock, abliterated)")
     parser.add_argument("--weights", help="prepared User/Repo@SHA from the program README")
     parser.add_argument("--run", action="store_true", help="start Halogen after installation")
     args = parser.parse_args()
@@ -155,10 +229,11 @@ def main():
             for model in models:
                 print(model)
             return
+        interactive = args.model is None
         model = args.model or select(models)
         if model not in models:
             parser.error(f"Unknown program: {model}. Use --list.")
-        install(checkout, model, args)
+        install(checkout, model, args, interactive=interactive)
 
 
 if __name__ == "__main__":
