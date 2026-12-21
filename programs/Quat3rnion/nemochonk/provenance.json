@@ -5,6 +5,18 @@
   "license": "Apache-2.0",
   "derived_from": [
     {
+      "source": "https://huggingface.co/loom-fun/NemoChonk-Nano-95B-A7B-Preview-safetensors-loom",
+      "revision": "d52c790715323ea0d2ab40e957ef678dec3e9fd6",
+      "license": "MIT",
+      "changes": "Adapted the Mistral v15 chat policy, reasoning settings, Pixtral image component and mixed input processing."
+    },
+    {
+      "source": "https://huggingface.co/loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom",
+      "revision": "d7abdb56b95e6f542b46dfe6c354befefad24495",
+      "license": "MIT",
+      "changes": "Adapted the streaming splitter and tool parser from program/nc_chat.loom and program/nc_chat_util.loom to text service v1."
+    },
+    {
       "source": "https://github.com/loom-fun/loom-skills",
       "revision": "7742274043128fb58b4665585c9c1892905193a4",
       "license": "MIT"
@@ -22,8 +34,18 @@
   ],
   "weights": [
     {
+      "repository": "Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-Halogen-Loom",
+      "revision": "117671117a41ca96ee1f6361920d1b4fab40686e",
+      "license": "Mistral 5 Ecosystem Open-Weight License"
+    },
+    {
+      "repository": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "revision": "8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07",
+      "license": "Mistral 5 Ecosystem Open-Weight License"
+    },
+    {
       "repository": "Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom",
-      "revision": "a909b3601fb0acfe103c8e49c1dcc5a907a5197b",
+      "revision": "960ca4a1b13b6c41b8eca3408b437d2405812b0b",
       "license": "Mistral 5 Ecosystem Open-Weight License"
     },
     {
@@ -35,6 +57,7 @@
   "third_party_files": [
     {
       "path": "tokenizer.json",
+      "changes": "Keep tool and reasoning markers 9 and 32 through 35 in decoded text. Use a left-grouping numeric split because the native Loom regex parser does not support Tekken's positive lookahead.",
       "source": "https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated/blob/945f590642a107e70afecc58303282876cf4a112/tekken.json",
       "license": "Mistral 5 Ecosystem Open-Weight License"
     },
@@ -61,6 +84,26 @@
     {
       "path": "weights.loom",
       "source": "https://github.com/loom-fun/loom-skills/blob/7742274043128fb58b4665585c9c1892905193a4/skills/loom-port-llm/starter/templates/weights.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "program/vision_prepare.loom",
+      "source": "https://huggingface.co/loom-fun/NemoChonk-Nano-95B-A7B-Preview-safetensors-loom/blob/d52c790715323ea0d2ab40e957ef678dec3e9fd6/program/vision_prepare.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "program/vision_control.loom",
+      "source": "https://huggingface.co/loom-fun/NemoChonk-Nano-95B-A7B-Preview-safetensors-loom/blob/d52c790715323ea0d2ab40e957ef678dec3e9fd6/program/vision_control.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "program/vision_encoder.loom",
+      "source": "https://huggingface.co/loom-fun/NemoChonk-Nano-95B-A7B-Preview-safetensors-loom/blob/d52c790715323ea0d2ab40e957ef678dec3e9fd6/program/vision_encoder.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "program/vision_stages.loom",
+      "source": "https://huggingface.co/loom-fun/NemoChonk-Nano-95B-A7B-Preview-safetensors-loom/blob/d52c790715323ea0d2ab40e957ef678dec3e9fd6/program/vision_stages.loom",
       "license": "MIT"
     },
     {
@@ -100,5 +143,5 @@
     }
   ],
   "loom_version": "0.3.0",
-  "tested_with": "halogen-flash-server 0.23.8 (flash_serve-loom and serve_api.py, token mode, Q8_0 KV+indexer 4x1M context, draft_depth=7 hybrid 6-gram+MTP, 1/2/4 concurrent lanes, gfx1151)"
+  "tested_with": "halogen-flash-server 0.23.10 (stock, native Mistral v15, four 517751-token digit retrieval checks, structured tools, Responses API, Pixtral RGB, 4x1M context, draft_depth=7, gfx1151); 0.23.8 (abliterated, before the digit fix)"
 }

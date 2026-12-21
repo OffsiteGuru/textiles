@@ -1,3 +1,76 @@
+// Text packets are dense i32 IDs. Mixed packets use eight i32s per slot.
+// The hybrid drafter reads and writes only word zero, never the feature fields.
+func.def inline @packet_offset(%meta: buffer, %slot: index) -> (offset) {
+  %o = index.constant 0 : offset
+  %header = buffer.view %meta[%o] : buffer -> view<4xi32>
+  %flag = view.load %header[2] : view<4xi32> -> i32
+  %zero = scalar.constant 0 : i32
+  %mixed = scalar.cmpi ne, %flag, %zero : i32
+  %text = index.constant 4 : offset
+  %media = index.constant 32 : offset
+  %stride = scf.select %mixed, %media, %text : offset
+  %at = index.scale %slot, %stride : index, offset -> offset
+  func.return %at : offset
+}
+
+// Packed verification moves records but not features. Their byte offsets
+// still refer to the original packet. Header word 3 excludes stale padding.
+func.def inline @pixtral_embed(%meta: buffer, %packet: buffer, %features: buffer, %table: buffer, %slot: index, %column: index) -> (f32) {
+  %o = index.constant 0 : offset
+  %header = buffer.view %meta[%o] : buffer -> view<4xi32>
+  %flag = view.load %header[2] : view<4xi32> -> i32
+  %count = view.load %header[3] : view<4xi32> -> i32
+  %zero = scalar.constant 0 : i32
+  %mixed = scalar.cmpi ne, %flag, %zero : i32
+  %slot32 = index.cast %slot : index to i32
+  %live = scalar.cmpi ult, %slot32, %count : i32
+  %col = index.assume %column [range(%column, 0, 3071)] : index
+  %value = scf.if %live -> (f32) {
+    %at = func.call @packet_offset(%meta, %slot) : (buffer, index) -> (offset)
+    %ids = buffer.view %packet[%at] : buffer -> view<1xi32>
+    %id = view.load %ids[0] : view<1xi32> -> i32
+    %placeholder = scalar.cmpi eq, %id, %zero : i32
+    %candidate = scalar.andi %mixed, %placeholder : i1
+    %offset32 = scf.if %candidate -> (i32) {
+      %record = buffer.view %packet[%at] : buffer -> view<8xi32>
+      %off = view.load %record[1] : view<8xi32> -> i32
+      scf.yield %off : i32
+    } else {
+      scf.yield %zero : i32
+    }
+    %image = scalar.cmpi sgt, %offset32, %zero : i32
+    %v = scf.if %image -> (f32) {
+      %pos = index.cast %offset32 : i32 to index
+      %byte = index.constant 1 : offset
+      %offset = index.scale %pos, %byte : index, offset -> offset
+      %feature = buffer.view %features[%offset] : buffer -> view<3072xf32>
+      %f = view.load %feature[%col] : view<3072xf32> -> f32
+      %b = scalar.fptrunc %f : f32 to bf16
+      %rounded = scalar.extf %b : bf16 to f32
+      scf.yield %rounded : f32
+    } else {
+      %limit = scalar.constant 262144 : i32
+      %valid = scalar.cmpi ult, %id, %limit : i32
+      %safe = scf.select %valid, %id, %zero : i32
+      %idx = index.cast %safe : i32 to index
+      %row = index.assume %idx [range(%idx, 0, 262143)] : index
+      %stride = index.constant 6144 : offset
+      %src = index.scale %row, %stride : index, offset -> offset
+      %words = buffer.view %table[%src] : buffer -> view<3072xbf16>
+      %b = view.load %words[%col] : view<3072xbf16> -> bf16
+      %f = scalar.extf %b : bf16 to f32
+      %padding = scalar.constant 0.0 : f32
+      %text = scf.select %valid, %f, %padding : f32
+      scf.yield %text : f32
+    }
+    scf.yield %v : f32
+  } else {
+    %padding = scalar.constant 0.0 : f32
+    scf.yield %padding : f32
+  }
+  func.return %value : f32
+}
+
 kernel.def export("ctx_single") @ctx_single() {
   %groups = index.constant 14336 : index
   %threads = index.constant 16 : index
@@ -185,24 +258,14 @@ kernel.def export("draft2_spec_pair_embed") @draft2_spec_pair_embed() {
   %nz = index.constant 1 : index
   %batch = index.constant 2 : index
   kernel.launch.config workgroups(%nx, %ny, %batch) workgroup_size(%nt, %nz, %nz) : index
-} launch(%token: buffer, %embedding: buffer, %dest: buffer) {
+} launch(%meta: buffer, %token: buffer, %embedding: buffer, %dest: buffer) {
   %batch_id = kernel.workgroup.id<z> : index
   %o = index.constant 0 : offset
   %lane = kernel.workitem.id<x> : index
   %tile = kernel.workgroup.id<x> : index
-  %ids = buffer.view %token[%o] : buffer -> view<2x1xi32>
-  %table = buffer.view %embedding[%o] : buffer -> view<262144x24x128xbf16>
-  %id = view.load %ids[%batch_id, 0] : view<2x1xi32> -> i32
-  %limit = scalar.constant 262144 : i32
-  %fallback = scalar.constant 0 : i32
-  %valid = scalar.cmpi ult, %id, %limit : i32
-  %safe = scf.select %valid, %id, %fallback : i32
-  %idx = index.cast %safe : i32 to index
-  %row = index.assume %idx [range(%idx, 0, 262143)] : index
-  %raw = view.load %table[%row, %tile, %lane] : view<262144x24x128xbf16> -> bf16
-  %f = scalar.extf %raw : bf16 to f32
-  %padding = scalar.constant 0.0 : f32
-  %value = scf.select %valid, %f, %padding : f32
+  %width = index.constant 128 : index
+  %col = index.madd %tile, %width, %lane : index
+  %value = func.call @pixtral_embed(%meta, %token, %token, %embedding, %batch_id, %col) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
   %dst = buffer.view %dest[%o] : buffer -> view<2x24x128xf32>
   view.store %value, %dst[%batch_id, %tile, %lane] : f32, view<2x24x128xf32>
   kernel.return
@@ -1773,24 +1836,14 @@ kernel.def export("draft1024_spec_pair_embed") @draft1024_spec_pair_embed() {
   %nz = index.constant 1 : index
   %batch = index.constant 4096 : index
   kernel.launch.config workgroups(%nx, %ny, %batch) workgroup_size(%nt, %nz, %nz) : index
-} launch(%token: buffer, %embedding: buffer, %dest: buffer) {
+} launch(%meta: buffer, %token: buffer, %embedding: buffer, %dest: buffer) {
   %batch_id = kernel.workgroup.id<z> : index
   %o = index.constant 0 : offset
   %lane = kernel.workitem.id<x> : index
   %tile = kernel.workgroup.id<x> : index
-  %ids = buffer.view %token[%o] : buffer -> view<4096x1xi32>
-  %table = buffer.view %embedding[%o] : buffer -> view<262144x24x128xbf16>
-  %id = view.load %ids[%batch_id, 0] : view<4096x1xi32> -> i32
-  %limit = scalar.constant 262144 : i32
-  %fallback = scalar.constant 0 : i32
-  %valid = scalar.cmpi ult, %id, %limit : i32
-  %safe = scf.select %valid, %id, %fallback : i32
-  %idx = index.cast %safe : i32 to index
-  %row = index.assume %idx [range(%idx, 0, 262143)] : index
-  %raw = view.load %table[%row, %tile, %lane] : view<262144x24x128xbf16> -> bf16
-  %f = scalar.extf %raw : bf16 to f32
-  %padding = scalar.constant 0.0 : f32
-  %value = scf.select %valid, %f, %padding : f32
+  %width = index.constant 128 : index
+  %col = index.madd %tile, %width, %lane : index
+  %value = func.call @pixtral_embed(%meta, %token, %token, %embedding, %batch_id, %col) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
   %dst = buffer.view %dest[%o] : buffer -> view<4096x24x128xf32>
   view.store %value, %dst[%batch_id, %tile, %lane] : f32, view<4096x24x128xf32>
   kernel.return
@@ -21889,7 +21942,7 @@ kernel.def export("pp_nemo_embed") @pp_nemo_embed() {
   %literal_one = index.constant 1 : index
   %batch = index.constant 4096 : index
   kernel.launch.config workgroups(%groups, %literal_one, %batch) workgroup_size(%threads, %literal_one, %literal_one) : index
-} launch(%token: buffer, %embedding: buffer, %residual: buffer) {
+} launch(%meta: buffer, %features: buffer, %token: buffer, %embedding: buffer, %residual: buffer) {
   %batch_id = kernel.workgroup.id<z> : index
   %o = index.constant 0 : offset
   %lane = kernel.workitem.id<x> : index
@@ -21898,19 +21951,7 @@ kernel.def export("pp_nemo_embed") @pp_nemo_embed() {
   %stride = index.constant 256 : index
   %base = index.mul %tile, %stride : index
   %i = index.add %base, %lane : index
-  %literal_zero = scalar.constant 0.0 : f32
-  %ids = buffer.view %token[%o] : buffer -> view<4096x1xi32>
-  %table = buffer.view %embedding[%o] : buffer -> view<262144x3072xbf16>
-  %id = view.load %ids[%batch_id, 0] : view<4096x1xi32> -> i32
-  %limit = scalar.constant 262144 : i32
-  %fallback = scalar.constant 0 : i32
-  %valid = scalar.cmpi ult, %id, %limit : i32
-  %safe = scf.select %valid, %id, %fallback : i32
-  %idx = index.cast %safe : i32 to index
-  %row = index.assume %idx [range(%idx, 0, 262143)] : index
-  %b = view.load %table[%row, %i] : view<262144x3072xbf16> -> bf16
-  %v = scalar.extf %b : bf16 to f32
-  %value = scf.select %valid, %v, %literal_zero : f32
+  %value = func.call @pixtral_embed(%meta, %token, %features, %embedding, %batch_id, %i) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
   view.store %value, %h[%batch_id, 0, %i] : f32, view<4096x3x3072xf32>
   view.store %value, %h[%batch_id, 1, %i] : f32, view<4096x3x3072xf32>
   view.store %value, %h[%batch_id, 2, %i] : f32, view<4096x3x3072xf32>
@@ -27825,7 +27866,7 @@ kernel.def export("nemo_embed") @nemo_embed() {
   %threads = index.constant 256 : index
   %literal_one = index.constant 1 : index
   kernel.launch.config workgroups(%groups, %literal_one, %literal_one) workgroup_size(%threads, %literal_one, %literal_one) : index
-} launch(%token: buffer, %embedding: buffer, %residual: buffer) {
+} launch(%meta: buffer, %slot: index, %token: buffer, %embedding: buffer, %residual: buffer) {
   %o = index.constant 0 : offset
   %lane = kernel.workitem.id<x> : index
   %h = buffer.view %residual[%o] : buffer -> view<3x3072xf32>
@@ -27833,19 +27874,7 @@ kernel.def export("nemo_embed") @nemo_embed() {
   %stride = index.constant 256 : index
   %base = index.mul %tile, %stride : index
   %i = index.add %base, %lane : index
-  %literal_zero = scalar.constant 0.0 : f32
-  %ids = buffer.view %token[%o] : buffer -> view<1xi32>
-  %table = buffer.view %embedding[%o] : buffer -> view<262144x3072xbf16>
-  %id = view.load %ids[0] : view<1xi32> -> i32
-  %limit = scalar.constant 262144 : i32
-  %fallback = scalar.constant 0 : i32
-  %valid = scalar.cmpi ult, %id, %limit : i32
-  %safe = scf.select %valid, %id, %fallback : i32
-  %idx = index.cast %safe : i32 to index
-  %row = index.assume %idx [range(%idx, 0, 262143)] : index
-  %b = view.load %table[%row, %i] : view<262144x3072xbf16> -> bf16
-  %v = scalar.extf %b : bf16 to f32
-  %value = scf.select %valid, %v, %literal_zero : f32
+  %value = func.call @pixtral_embed(%meta, %token, %token, %embedding, %slot, %i) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
   view.store %value, %h[0, %i] : f32, view<3x3072xf32>
   view.store %value, %h[1, %i] : f32, view<3x3072xf32>
   view.store %value, %h[2, %i] : f32, view<3x3072xf32>
@@ -29776,7 +29805,7 @@ kernel.def export("verify_nemo_embed") @verify_nemo_embed() {
   %literal_one = index.constant 1 : index
   %verify_count = index.constant 2 : index
   kernel.launch.config workgroups(%groups, %literal_one, %verify_count) workgroup_size(%threads, %literal_one, %literal_one) : index
-} launch(%token: buffer, %embedding: buffer, %residual: buffer) {
+} launch(%meta: buffer, %token: buffer, %embedding: buffer, %residual: buffer) {
   %verify_row = kernel.workgroup.id<z> : index
   %o = index.constant 0 : offset
   %lane = kernel.workitem.id<x> : index
@@ -29785,19 +29814,7 @@ kernel.def export("verify_nemo_embed") @verify_nemo_embed() {
   %stride = index.constant 256 : index
   %base = index.mul %tile, %stride : index
   %i = index.add %base, %lane : index
-  %literal_zero = scalar.constant 0.0 : f32
-  %ids = buffer.view %token[%o] : buffer -> view<2x1xi32>
-  %table = buffer.view %embedding[%o] : buffer -> view<262144x3072xbf16>
-  %id = view.load %ids[%verify_row, 0] : view<2x1xi32> -> i32
-  %limit = scalar.constant 262144 : i32
-  %fallback = scalar.constant 0 : i32
-  %valid = scalar.cmpi ult, %id, %limit : i32
-  %safe = scf.select %valid, %id, %fallback : i32
-  %idx = index.cast %safe : i32 to index
-  %row = index.assume %idx [range(%idx, 0, 262143)] : index
-  %b = view.load %table[%row, %i] : view<262144x3072xbf16> -> bf16
-  %v = scalar.extf %b : bf16 to f32
-  %value = scf.select %valid, %v, %literal_zero : f32
+  %value = func.call @pixtral_embed(%meta, %token, %token, %embedding, %verify_row, %i) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
   view.store %value, %h[%verify_row, 0, %i] : f32, view<2x3x3072xf32>
   view.store %value, %h[%verify_row, 1, %i] : f32, view<2x3x3072xf32>
   view.store %value, %h[%verify_row, 2, %i] : f32, view<2x3x3072xf32>
@@ -32100,16 +32117,17 @@ kernel.def export("verify_moe_route_2g") @verify_moe_route_2g() {
   %nt = index.constant 512 : index
   %nz = index.constant 2 : index
   kernel.launch.config workgroups(%nx, %ny, %nz) workgroup_size(%nt, %ny, %ny) : index
-} launch(%logits: buffer, %biases: buffer, %tokens: buffer, %ids: buffer, %coefficients: buffer) {
+} launch(%meta: buffer, %logits: buffer, %biases: buffer, %tokens: buffer, %ids: buffer, %coefficients: buffer) {
   %verify_row = kernel.workgroup.id<z> : index
   %o = index.constant 0 : offset
   %lane = kernel.workitem.id<x> : index
-  %toks = buffer.view %tokens[%o] : buffer -> view<2xi32>
   %id = buffer.view %ids[%o] : buffer -> view<2x10xi32>
   %w = buffer.view %coefficients[%o] : buffer -> view<2x10xf32>
   %i0 = index.constant 0 : index
   %is_t0 = index.cmp eq, %verify_row, %i0 : index
-  %tok = view.load %toks[%verify_row] : view<2xi32> -> i32
+  %read_at = func.call @packet_offset(%meta, %verify_row) : (buffer, index) -> (offset)
+  %read_id = buffer.view %tokens[%read_at] : buffer -> view<1xi32>
+  %tok = view.load %read_id[0] : view<1xi32> -> i32
   %z32 = scalar.constant 0 : i32
   %tok_ok = scalar.cmpi sge, %tok, %z32 : i32
   %live = scalar.ori %is_t0, %tok_ok : i1
@@ -38191,12 +38209,13 @@ kernel.def export("g_spec_accept") @g_spec_accept() {
   view.store %count_out, %ch[0] : i32, view<4xi32>
   view.store %eos, %ch[1] : i32, view<4xi32>
   view.store %mixed_word, %ch[2] : i32, view<4xi32>
-  view.store %c0_i32, %ch[3] : i32, view<4xi32>
+  %packet_count = view.load %header[3] : view<4xi32> -> i32
+  view.store %packet_count, %ch[3] : i32, view<4xi32>
   %rh = buffer.view %replay[%origin] : buffer -> view<4xi32>
   view.store %replay_count, %rh[0] : i32, view<4xi32>
   view.store %eos, %rh[1] : i32, view<4xi32>
   view.store %mixed_word, %rh[2] : i32, view<4xi32>
-  view.store %c0_i32, %rh[3] : i32, view<4xi32>
+  view.store %packet_count, %rh[3] : i32, view<4xi32>
   kernel.return
 }
 
@@ -38232,10 +38251,12 @@ kernel.def export("verify_mask_tail") @verify_mask_tail() {
 } launch(%metadata: buffer, %tokens: buffer, %positions: buffer) {
   %off = index.constant 0 : offset
   %m = buffer.view %metadata[%off] : buffer -> view<6xi32>
-  %toks = buffer.view %tokens[%off] : buffer -> view<2xi32>
   %p = buffer.view %positions[%off] : buffer -> view<2xi32>
   %length = view.load %m[4] : view<6xi32> -> i32
-  %t1 = view.load %toks[1] : view<2xi32> -> i32
+  %second = index.constant 1 : index
+  %read_at = func.call @packet_offset(%metadata, %second) : (buffer, index) -> (offset)
+  %read_id = buffer.view %tokens[%read_at] : buffer -> view<1xi32>
+  %t1 = view.load %read_id[0] : view<1xi32> -> i32
   %z = scalar.constant 0 : i32
   %width = scalar.constant 2 : i32
   %tail_l = scalar.cmpi slt, %length, %width : i32
@@ -38536,24 +38557,14 @@ kernel.def export("draft16_spec_pair_embed") @draft16_spec_pair_embed() {
   %nz = index.constant 1 : index
   %batch = index.constant 16 : index
   kernel.launch.config workgroups(%nx, %ny, %batch) workgroup_size(%nt, %nz, %nz) : index
-} launch(%token: buffer, %embedding: buffer, %dest: buffer) {
+} launch(%meta: buffer, %token: buffer, %embedding: buffer, %dest: buffer) {
   %batch_id = kernel.workgroup.id<z> : index
   %o = index.constant 0 : offset
   %lane = kernel.workitem.id<x> : index
   %tile = kernel.workgroup.id<x> : index
-  %ids = buffer.view %token[%o] : buffer -> view<16x1xi32>
-  %table = buffer.view %embedding[%o] : buffer -> view<262144x24x128xbf16>
-  %id = view.load %ids[%batch_id, 0] : view<16x1xi32> -> i32
-  %limit = scalar.constant 262144 : i32
-  %fallback = scalar.constant 0 : i32
-  %valid = scalar.cmpi ult, %id, %limit : i32
-  %safe = scf.select %valid, %id, %fallback : i32
-  %idx = index.cast %safe : i32 to index
-  %row = index.assume %idx [range(%idx, 0, 262143)] : index
-  %raw = view.load %table[%row, %tile, %lane] : view<262144x24x128xbf16> -> bf16
-  %f = scalar.extf %raw : bf16 to f32
-  %padding = scalar.constant 0.0 : f32
-  %value = scf.select %valid, %f, %padding : f32
+  %width = index.constant 128 : index
+  %col = index.madd %tile, %width, %lane : index
+  %value = func.call @pixtral_embed(%meta, %token, %token, %embedding, %batch_id, %col) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
   %dst = buffer.view %dest[%o] : buffer -> view<16x24x128xf32>
   view.store %value, %dst[%batch_id, %tile, %lane] : f32, view<16x24x128xf32>
   kernel.return
@@ -38759,24 +38770,14 @@ kernel.def export("draft64_spec_pair_embed") @draft64_spec_pair_embed() {
   %nz = index.constant 1 : index
   %batch = index.constant 64 : index
   kernel.launch.config workgroups(%nx, %ny, %batch) workgroup_size(%nt, %nz, %nz) : index
-} launch(%token: buffer, %embedding: buffer, %dest: buffer) {
+} launch(%meta: buffer, %token: buffer, %embedding: buffer, %dest: buffer) {
   %batch_id = kernel.workgroup.id<z> : index
   %o = index.constant 0 : offset
   %lane = kernel.workitem.id<x> : index
   %tile = kernel.workgroup.id<x> : index
-  %ids = buffer.view %token[%o] : buffer -> view<64x1xi32>
-  %table = buffer.view %embedding[%o] : buffer -> view<262144x24x128xbf16>
-  %id = view.load %ids[%batch_id, 0] : view<64x1xi32> -> i32
-  %limit = scalar.constant 262144 : i32
-  %fallback = scalar.constant 0 : i32
-  %valid = scalar.cmpi ult, %id, %limit : i32
-  %safe = scf.select %valid, %id, %fallback : i32
-  %idx = index.cast %safe : i32 to index
-  %row = index.assume %idx [range(%idx, 0, 262143)] : index
-  %raw = view.load %table[%row, %tile, %lane] : view<262144x24x128xbf16> -> bf16
-  %f = scalar.extf %raw : bf16 to f32
-  %padding = scalar.constant 0.0 : f32
-  %value = scf.select %valid, %f, %padding : f32
+  %width = index.constant 128 : index
+  %col = index.madd %tile, %width, %lane : index
+  %value = func.call @pixtral_embed(%meta, %token, %token, %embedding, %batch_id, %col) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
   %dst = buffer.view %dest[%o] : buffer -> view<64x24x128xf32>
   view.store %value, %dst[%batch_id, %tile, %lane] : f32, view<64x24x128xf32>
   kernel.return
@@ -40102,7 +40103,7 @@ kernel.def export("v4_nemo_embed") @v4_nemo_embed() {
   %literal_one = index.constant 1 : index
   %verify_count = index.constant 4 : index
   kernel.launch.config workgroups(%groups, %literal_one, %verify_count) workgroup_size(%threads, %literal_one, %literal_one) : index
-} launch(%token: buffer, %embedding: buffer, %residual: buffer) {
+} launch(%meta: buffer, %token: buffer, %embedding: buffer, %residual: buffer) {
   %verify_row = kernel.workgroup.id<z> : index
   %o = index.constant 0 : offset
   %lane = kernel.workitem.id<x> : index
@@ -40111,19 +40112,7 @@ kernel.def export("v4_nemo_embed") @v4_nemo_embed() {
   %stride = index.constant 256 : index
   %base = index.mul %tile, %stride : index
   %i = index.add %base, %lane : index
-  %literal_zero = scalar.constant 0.0 : f32
-  %ids = buffer.view %token[%o] : buffer -> view<4x1xi32>
-  %table = buffer.view %embedding[%o] : buffer -> view<262144x3072xbf16>
-  %id = view.load %ids[%verify_row, 0] : view<4x1xi32> -> i32
-  %limit = scalar.constant 262144 : i32
-  %fallback = scalar.constant 0 : i32
-  %valid = scalar.cmpi ult, %id, %limit : i32
-  %safe = scf.select %valid, %id, %fallback : i32
-  %idx = index.cast %safe : i32 to index
-  %row = index.assume %idx [range(%idx, 0, 262143)] : index
-  %b = view.load %table[%row, %i] : view<262144x3072xbf16> -> bf16
-  %v = scalar.extf %b : bf16 to f32
-  %value = scf.select %valid, %v, %literal_zero : f32
+  %value = func.call @pixtral_embed(%meta, %token, %token, %embedding, %verify_row, %i) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
   view.store %value, %h[%verify_row, 0, %i] : f32, view<4x3x3072xf32>
   view.store %value, %h[%verify_row, 1, %i] : f32, view<4x3x3072xf32>
   view.store %value, %h[%verify_row, 2, %i] : f32, view<4x3x3072xf32>
@@ -44259,7 +44248,7 @@ kernel.def export("v8_nemo_embed") @v8_nemo_embed() {
   %literal_one = index.constant 1 : index
   %verify_count = index.constant 8 : index
   kernel.launch.config workgroups(%groups, %literal_one, %verify_count) workgroup_size(%threads, %literal_one, %literal_one) : index
-} launch(%token: buffer, %embedding: buffer, %residual: buffer) {
+} launch(%meta: buffer, %token: buffer, %embedding: buffer, %residual: buffer) {
   %verify_row = kernel.workgroup.id<z> : index
   %o = index.constant 0 : offset
   %lane = kernel.workitem.id<x> : index
@@ -44268,19 +44257,7 @@ kernel.def export("v8_nemo_embed") @v8_nemo_embed() {
   %stride = index.constant 256 : index
   %base = index.mul %tile, %stride : index
   %i = index.add %base, %lane : index
-  %literal_zero = scalar.constant 0.0 : f32
-  %ids = buffer.view %token[%o] : buffer -> view<8x1xi32>
-  %table = buffer.view %embedding[%o] : buffer -> view<262144x3072xbf16>
-  %id = view.load %ids[%verify_row, 0] : view<8x1xi32> -> i32
-  %limit = scalar.constant 262144 : i32
-  %fallback = scalar.constant 0 : i32
-  %valid = scalar.cmpi ult, %id, %limit : i32
-  %safe = scf.select %valid, %id, %fallback : i32
-  %idx = index.cast %safe : i32 to index
-  %row = index.assume %idx [range(%idx, 0, 262143)] : index
-  %b = view.load %table[%row, %i] : view<262144x3072xbf16> -> bf16
-  %v = scalar.extf %b : bf16 to f32
-  %value = scf.select %valid, %v, %literal_zero : f32
+  %value = func.call @pixtral_embed(%meta, %token, %token, %embedding, %verify_row, %i) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
   view.store %value, %h[%verify_row, 0, %i] : f32, view<8x3x3072xf32>
   view.store %value, %h[%verify_row, 1, %i] : f32, view<8x3x3072xf32>
   view.store %value, %h[%verify_row, 2, %i] : f32, view<8x3x3072xf32>
@@ -78598,17 +78575,7 @@ kernel.def export("mtp_prep_1") @mtp_prep_1() {
     }
     %curb = scalar.assume %cur32 [range(%cur32, 0, 4095)] : i32
     %cur = index.cast %curb : i32 to index
-    %toks = buffer.view %tokens[%o] : buffer -> view<4096xi32>
-    %tid = view.load %toks[%cur] : view<4096xi32> -> i32
-    %lim = scalar.constant 262144 : i32
-    %tok_ok = scalar.cmpi ult, %tid, %lim : i32
-    %tsafe = scf.select %tok_ok, %tid, %z32 : i32
-    %tidx = index.cast %tsafe : i32 to index
-    %trow = index.assume %tidx [range(%tidx, 0, 262143)] : index
-    %tbl = buffer.view %embedding[%o] : buffer -> view<262144x3072xbf16>
-    %eb = view.load %tbl[%trow, %col] : view<262144x3072xbf16> -> bf16
-    %ef = scalar.extf %eb : bf16 to f32
-    %ev = scf.select %tok_ok, %ef, %zf : f32
+    %ev = func.call @pixtral_embed(%meta, %tokens, %tokens, %embedding, %cur, %col) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
     view.store %ev, %eo[%s, %col] : f32, view<1x3072xf32>
     %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
     %row = index.cast %rowb : i32 to index
@@ -78980,8 +78947,9 @@ kernel.def export("mtp_short_pick_1") @mtp_short_pick_1() {
       %dst32 = scalar.addi %cur32, %one32 : i32
       %dstb = scalar.assume %dst32 [range(%dst32, 0, 4095)] : i32
       %dst_i = index.cast %dstb : i32 to index
-      %toks = buffer.view %tokens[%o] : buffer -> view<4096xi32>
-      view.store %mapped, %toks[%dst_i] : i32, view<4096xi32>
+      %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
+      %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
+      view.store %mapped, %write_id[0] : i32, view<1xi32>
     }
   }
   kernel.return
@@ -86444,17 +86412,7 @@ kernel.def export("mtp_prep_2") @mtp_prep_2() {
     }
     %curb = scalar.assume %cur32 [range(%cur32, 0, 4095)] : i32
     %cur = index.cast %curb : i32 to index
-    %toks = buffer.view %tokens[%o] : buffer -> view<4096xi32>
-    %tid = view.load %toks[%cur] : view<4096xi32> -> i32
-    %lim = scalar.constant 262144 : i32
-    %tok_ok = scalar.cmpi ult, %tid, %lim : i32
-    %tsafe = scf.select %tok_ok, %tid, %z32 : i32
-    %tidx = index.cast %tsafe : i32 to index
-    %trow = index.assume %tidx [range(%tidx, 0, 262143)] : index
-    %tbl = buffer.view %embedding[%o] : buffer -> view<262144x3072xbf16>
-    %eb = view.load %tbl[%trow, %col] : view<262144x3072xbf16> -> bf16
-    %ef = scalar.extf %eb : bf16 to f32
-    %ev = scf.select %tok_ok, %ef, %zf : f32
+    %ev = func.call @pixtral_embed(%meta, %tokens, %tokens, %embedding, %cur, %col) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
     view.store %ev, %eo[%s, %col] : f32, view<2x3072xf32>
     %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
     %row = index.cast %rowb : i32 to index
@@ -86976,8 +86934,9 @@ kernel.def export("mtp_short_pick_2") @mtp_short_pick_2() {
       %dst32 = scalar.addi %cur32, %one32 : i32
       %dstb = scalar.assume %dst32 [range(%dst32, 0, 4095)] : i32
       %dst_i = index.cast %dstb : i32 to index
-      %toks = buffer.view %tokens[%o] : buffer -> view<4096xi32>
-      view.store %mapped, %toks[%dst_i] : i32, view<4096xi32>
+      %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
+      %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
+      view.store %mapped, %write_id[0] : i32, view<1xi32>
     }
   }
   kernel.return
@@ -87751,17 +87710,7 @@ kernel.def export("mtp_prep_4") @mtp_prep_4() {
     }
     %curb = scalar.assume %cur32 [range(%cur32, 0, 4095)] : i32
     %cur = index.cast %curb : i32 to index
-    %toks = buffer.view %tokens[%o] : buffer -> view<4096xi32>
-    %tid = view.load %toks[%cur] : view<4096xi32> -> i32
-    %lim = scalar.constant 262144 : i32
-    %tok_ok = scalar.cmpi ult, %tid, %lim : i32
-    %tsafe = scf.select %tok_ok, %tid, %z32 : i32
-    %tidx = index.cast %tsafe : i32 to index
-    %trow = index.assume %tidx [range(%tidx, 0, 262143)] : index
-    %tbl = buffer.view %embedding[%o] : buffer -> view<262144x3072xbf16>
-    %eb = view.load %tbl[%trow, %col] : view<262144x3072xbf16> -> bf16
-    %ef = scalar.extf %eb : bf16 to f32
-    %ev = scf.select %tok_ok, %ef, %zf : f32
+    %ev = func.call @pixtral_embed(%meta, %tokens, %tokens, %embedding, %cur, %col) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
     view.store %ev, %eo[%s, %col] : f32, view<4x3072xf32>
     %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
     %row = index.cast %rowb : i32 to index
@@ -88373,8 +88322,9 @@ kernel.def export("mtp_short_pick_4") @mtp_short_pick_4() {
       %dst32 = scalar.addi %cur32, %one32 : i32
       %dstb = scalar.assume %dst32 [range(%dst32, 0, 4095)] : i32
       %dst_i = index.cast %dstb : i32 to index
-      %toks = buffer.view %tokens[%o] : buffer -> view<4096xi32>
-      view.store %mapped, %toks[%dst_i] : i32, view<4096xi32>
+      %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
+      %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
+      view.store %mapped, %write_id[0] : i32, view<1xi32>
     }
   }
   kernel.return
@@ -90462,27 +90412,15 @@ kernel.def export("draft4_embed") @draft4_embed() {
   %wg = index.constant 128 : index
   %c1 = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %c1) workgroup_size(%wg, %c1, %c1) : index
-} launch(%tokens: buffer, %embedding: buffer, %out: buffer) {
+} launch(%meta: buffer, %tokens: buffer, %embedding: buffer, %out: buffer) {
   %o = index.constant 0 : offset
   %tile = kernel.workgroup.id<x> : index
   %t = kernel.workgroup.id<y> : index
   %l = kernel.workitem.id<x> : index
   %c128 = index.constant 128 : index
   %col = index.madd %tile, %c128, %l : index
-  %toks = buffer.view %tokens[%o] : buffer -> view<4xi32>
-  %tbl = buffer.view %embedding[%o] : buffer -> view<262144x3072xbf16>
   %y = buffer.view %out[%o] : buffer -> view<4x3072xf32>
-  %id = view.load %toks[%t] : view<4xi32> -> i32
-  %lim = scalar.constant 262144 : i32
-  %z32 = scalar.constant 0 : i32
-  %zf = scalar.constant 0.0 : f32
-  %ok = scalar.cmpi ult, %id, %lim : i32
-  %safe = scf.select %ok, %id, %z32 : i32
-  %idx = index.cast %safe : i32 to index
-  %row = index.assume %idx [range(%idx, 0, 262143)] : index
-  %b = view.load %tbl[%row, %col] : view<262144x3072xbf16> -> bf16
-  %v = scalar.extf %b : bf16 to f32
-  %ov = scf.select %ok, %v, %zf : f32
+  %ov = func.call @pixtral_embed(%meta, %tokens, %tokens, %embedding, %t, %col) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
   view.store %ov, %y[%t, %col] : f32, view<4x3072xf32>
   kernel.return
 }
@@ -90555,8 +90493,9 @@ kernel.def export("hist_append_multi") @hist_append_multi() {
         %src32 = scalar.addi %cur32, %j32 : i32
         %srcb = scalar.assume %src32 [range(%src32, 0, 4095)] : i32
         %src_i = index.cast %srcb : i32 to index
-        %toks = buffer.view %tokens[%o] : buffer -> view<4096xi32>
-        %tok = view.load %toks[%src_i] : view<4096xi32> -> i32
+        %read_at = func.call @packet_offset(%meta, %src_i) : (buffer, index) -> (offset)
+        %read_id = buffer.view %tokens[%read_at] : buffer -> view<1xi32>
+        %tok = view.load %read_id[0] : view<1xi32> -> i32
         %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
         %row_i = index.cast %rowb : i32 to index
         %cstride = index.constant 713363712 : offset
@@ -90640,11 +90579,12 @@ kernel.def export("ngram_propose_1") @ngram_propose_1() {
       %crel = index.scale %row_i, %cstride : index, offset -> offset
       %ho = index.add %crel, %hoff : offset
       %hist = buffer.view %carry[%ho] : buffer -> view<65536xi32>
-      %toks = buffer.view %tokens[%o] : buffer -> view<4096xi32>
       %curb = scalar.assume %cur32 [range(%cur32, 0, 4095)] : i32
       %cur_i = index.cast %curb : i32 to index
       %best_off = scf.if %do_search -> (i32) {
-        %q5 = view.load %toks[%cur_i] : view<4096xi32> -> i32
+        %read_at = func.call @packet_offset(%meta, %cur_i) : (buffer, index) -> (offset)
+        %read_id = buffer.view %tokens[%read_at] : buffer -> view<1xi32>
+        %q5 = view.load %read_id[0] : view<1xi32> -> i32
         %c3_32 = scalar.constant 3 : i32
         %c5_32 = scalar.constant 5 : i32
         %c6_32 = scalar.constant 6 : i32
@@ -90760,7 +90700,9 @@ kernel.def export("ngram_propose_1") @ngram_propose_1() {
             } else {
               scf.yield %neg1 : i32
             }
-            view.store %v, %toks[%dst_i] : i32, view<4096xi32>
+            %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
+            %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
+            view.store %v, %write_id[0] : i32, view<1xi32>
           }
           view.store %z32, %nm[%s] : i32, view<1xi32>
         } else {
@@ -90770,7 +90712,9 @@ kernel.def export("ngram_propose_1") @ngram_propose_1() {
             %dst_r = index.add %cur_i, %j : index
             %dst_p1 = index.add %dst_r, %i1 : index
             %dst_i = index.assume %dst_p1 [range(%dst_p1, 0, 4095)] : index
-            view.store %neg1, %toks[%dst_i] : i32, view<4096xi32>
+            %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
+            %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
+            view.store %neg1, %write_id[0] : i32, view<1xi32>
           }
           %nm_v = scalar.extui %want_mtp : i1 to i32
           view.store %nm_v, %nm[%s] : i32, view<1xi32>
@@ -90854,11 +90798,12 @@ kernel.def export("ngram_propose_2") @ngram_propose_2() {
       %crel = index.scale %row_i, %cstride : index, offset -> offset
       %ho = index.add %crel, %hoff : offset
       %hist = buffer.view %carry[%ho] : buffer -> view<65536xi32>
-      %toks = buffer.view %tokens[%o] : buffer -> view<4096xi32>
       %curb = scalar.assume %cur32 [range(%cur32, 0, 4095)] : i32
       %cur_i = index.cast %curb : i32 to index
       %best_off = scf.if %do_search -> (i32) {
-        %q5 = view.load %toks[%cur_i] : view<4096xi32> -> i32
+        %read_at = func.call @packet_offset(%meta, %cur_i) : (buffer, index) -> (offset)
+        %read_id = buffer.view %tokens[%read_at] : buffer -> view<1xi32>
+        %q5 = view.load %read_id[0] : view<1xi32> -> i32
         %c3_32 = scalar.constant 3 : i32
         %c5_32 = scalar.constant 5 : i32
         %c6_32 = scalar.constant 6 : i32
@@ -90974,7 +90919,9 @@ kernel.def export("ngram_propose_2") @ngram_propose_2() {
             } else {
               scf.yield %neg1 : i32
             }
-            view.store %v, %toks[%dst_i] : i32, view<4096xi32>
+            %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
+            %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
+            view.store %v, %write_id[0] : i32, view<1xi32>
           }
           view.store %z32, %nm[%s] : i32, view<2xi32>
         } else {
@@ -90984,7 +90931,9 @@ kernel.def export("ngram_propose_2") @ngram_propose_2() {
             %dst_r = index.add %cur_i, %j : index
             %dst_p1 = index.add %dst_r, %i1 : index
             %dst_i = index.assume %dst_p1 [range(%dst_p1, 0, 4095)] : index
-            view.store %neg1, %toks[%dst_i] : i32, view<4096xi32>
+            %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
+            %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
+            view.store %neg1, %write_id[0] : i32, view<1xi32>
           }
           %nm_v = scalar.extui %want_mtp : i1 to i32
           view.store %nm_v, %nm[%s] : i32, view<2xi32>
@@ -91068,11 +91017,12 @@ kernel.def export("ngram_propose_4") @ngram_propose_4() {
       %crel = index.scale %row_i, %cstride : index, offset -> offset
       %ho = index.add %crel, %hoff : offset
       %hist = buffer.view %carry[%ho] : buffer -> view<65536xi32>
-      %toks = buffer.view %tokens[%o] : buffer -> view<4096xi32>
       %curb = scalar.assume %cur32 [range(%cur32, 0, 4095)] : i32
       %cur_i = index.cast %curb : i32 to index
       %best_off = scf.if %do_search -> (i32) {
-        %q5 = view.load %toks[%cur_i] : view<4096xi32> -> i32
+        %read_at = func.call @packet_offset(%meta, %cur_i) : (buffer, index) -> (offset)
+        %read_id = buffer.view %tokens[%read_at] : buffer -> view<1xi32>
+        %q5 = view.load %read_id[0] : view<1xi32> -> i32
         %c3_32 = scalar.constant 3 : i32
         %c5_32 = scalar.constant 5 : i32
         %c6_32 = scalar.constant 6 : i32
@@ -91188,7 +91138,9 @@ kernel.def export("ngram_propose_4") @ngram_propose_4() {
             } else {
               scf.yield %neg1 : i32
             }
-            view.store %v, %toks[%dst_i] : i32, view<4096xi32>
+            %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
+            %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
+            view.store %v, %write_id[0] : i32, view<1xi32>
           }
           view.store %z32, %nm[%s] : i32, view<4xi32>
         } else {
@@ -91198,7 +91150,9 @@ kernel.def export("ngram_propose_4") @ngram_propose_4() {
             %dst_r = index.add %cur_i, %j : index
             %dst_p1 = index.add %dst_r, %i1 : index
             %dst_i = index.assume %dst_p1 [range(%dst_p1, 0, 4095)] : index
-            view.store %neg1, %toks[%dst_i] : i32, view<4096xi32>
+            %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
+            %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
+            view.store %neg1, %write_id[0] : i32, view<1xi32>
           }
           %nm_v = scalar.extui %want_mtp : i1 to i32
           view.store %nm_v, %nm[%s] : i32, view<4xi32>
@@ -91225,7 +91179,6 @@ kernel.def export("map_tokens_c8") @map_tokens_c8() {
   %o16 = index.constant 16 : offset
   %hdr = buffer.view %meta[%o] : buffer -> view<4xi32>
   %recs = buffer.view %meta[%o16] : buffer -> view<4x9xi32>
-  %toks = buffer.view %tokens[%o] : buffer -> view<4096xi32>
   %po = buffer.view %pos_out[%o] : buffer -> view<8xi32>
   %ro = buffer.view %row_out[%o] : buffer -> view<8xi32>
   %rawo = buffer.view %raw_out[%o] : buffer -> view<8xi32>
@@ -91270,7 +91223,9 @@ kernel.def export("map_tokens_c8") @map_tokens_c8() {
         %raw32 = scalar.addi %cur32, %j32 : i32
         %rawb = scalar.assume %raw32 [range(%raw32, 0, 4095)] : i32
         %raw_i = index.cast %rawb : i32 to index
-        %tv = view.load %toks[%raw_i] : view<4096xi32> -> i32
+        %read_at = func.call @packet_offset(%meta, %raw_i) : (buffer, index) -> (offset)
+        %read_id = buffer.view %tokens[%read_at] : buffer -> view<1xi32>
+        %tv = view.load %read_id[0] : view<1xi32> -> i32
         %t_ge0 = scalar.cmpi sge, %tv, %z32 : i32
         %st_ok = index.cmp ne, %st, %i0 : index
         %in_b = index.cmp ult, %pp, %cB : index
@@ -91309,7 +91264,7 @@ kernel.def export("v8c_nemo_embed") @v8c_nemo_embed() {
   %literal_one = index.constant 1 : index
   %verify_count = index.constant 8 : index
   kernel.launch.config workgroups(%groups, %literal_one, %verify_count) workgroup_size(%threads, %literal_one, %literal_one) : index
-} launch(%token: buffer, %raw_of_tok: buffer, %embedding: buffer, %residual: buffer) {
+} launch(%meta: buffer, %token: buffer, %raw_of_tok: buffer, %embedding: buffer, %residual: buffer) {
   %p = kernel.workgroup.id<z> : index
   %o = index.constant 0 : offset
   %z32 = scalar.constant 0 : i32
@@ -91323,20 +91278,9 @@ kernel.def export("v8c_nemo_embed") @v8c_nemo_embed() {
     %stride = index.constant 256 : index
     %base = index.mul %tile, %stride : index
     %i = index.add %base, %lane : index
-    %literal_zero = scalar.constant 0.0 : f32
     %rawb = scalar.assume %raw32 [range(%raw32, 0, 4095)] : i32
     %raw_i = index.cast %rawb : i32 to index
-    %ids = buffer.view %token[%o] : buffer -> view<4096xi32>
-    %id = view.load %ids[%raw_i] : view<4096xi32> -> i32
-    %limit = scalar.constant 262144 : i32
-    %valid = scalar.cmpi ult, %id, %limit : i32
-    %safe = scf.select %valid, %id, %z32 : i32
-    %idx = index.cast %safe : i32 to index
-    %row = index.assume %idx [range(%idx, 0, 262143)] : index
-    %table = buffer.view %embedding[%o] : buffer -> view<262144x3072xbf16>
-    %b = view.load %table[%row, %i] : view<262144x3072xbf16> -> bf16
-    %v = scalar.extf %b : bf16 to f32
-    %outv = scf.select %valid, %v, %literal_zero : f32
+    %outv = func.call @pixtral_embed(%meta, %token, %token, %embedding, %raw_i, %i) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
     view.store %outv, %h[%p, 0, %i] : f32, view<8x3x3072xf32>
     view.store %outv, %h[%p, 1, %i] : f32, view<8x3x3072xf32>
     view.store %outv, %h[%p, 2, %i] : f32, view<8x3x3072xf32>
@@ -91413,6 +91357,7 @@ kernel.def export("vpf_pack_meta") @vpf_pack_meta() {
     %nxt = scalar.addi %cur_new, %nlen : i32
     scf.yield %nxt : i32
   }
+  view.store %tot_end, %ho[3] : i32, view<4xi32>
   kernel.return
 }
 
@@ -91449,10 +91394,22 @@ kernel.def export("vpf_pack_tokens") @vpf_pack_tokens() {
       %dstb = scalar.assume %dst32 [range(%dst32, 0, 4095)] : i32
       %si = index.cast %srcb : i32 to index
       %di = index.cast %dstb : i32 to index
-      %ti = buffer.view %tok_in[%o0] : buffer -> view<4096xi32>
-      %to = buffer.view %tok_out[%o0] : buffer -> view<4096xi32>
-      %tv = view.load %ti[%si] : view<4096xi32> -> i32
-      view.store %tv, %to[%di] : i32, view<4096xi32>
+      %src = func.call @packet_offset(%meta_orig, %si) : (buffer, index) -> (offset)
+      %dst = func.call @packet_offset(%meta_new, %di) : (buffer, index) -> (offset)
+      %mixed_flag = view.load %hdr[2] : view<4xi32> -> i32
+      %zero = scalar.constant 0 : i32
+      %mixed = scalar.cmpi ne, %mixed_flag, %zero : i32
+      scf.if %mixed {
+        %ti = buffer.view %tok_in[%src] : buffer -> view<8xi32>
+        %to = buffer.view %tok_out[%dst] : buffer -> view<8xi32>
+        %record = vector.load %ti[0] : view<8xi32> -> vector<8xi32>
+        vector.store %record, %to[0] : vector<8xi32>, view<8xi32>
+      } else {
+        %ti = buffer.view %tok_in[%src] : buffer -> view<1xi32>
+        %to = buffer.view %tok_out[%dst] : buffer -> view<1xi32>
+        %tv = view.load %ti[0] : view<1xi32> -> i32
+        view.store %tv, %to[0] : i32, view<1xi32>
+      }
     }
   }
   kernel.return
@@ -91516,6 +91473,9 @@ kernel.def export("vpf_restore_committed") @vpf_restore_committed() {
   %o0 = index.constant 0 : offset
   %o16 = index.constant 16 : offset
   %hdr = buffer.view %meta_orig[%o0] : buffer -> view<4xi32>
+  %original_count = view.load %hdr[3] : view<4xi32> -> i32
+  %committed_header = buffer.view %committed[%o0] : buffer -> view<4xi32>
+  view.store %original_count, %committed_header[3] : i32, view<4xi32>
   %ro = buffer.view %meta_orig[%o16] : buffer -> view<4x9xi32>
   %rc = buffer.view %committed[%o16] : buffer -> view<4x9xi32>
   %c4_32 = scalar.constant 4 : i32
@@ -102316,7 +102276,6 @@ kernel.def export("g_spec_accept_c8") @g_spec_accept_c8() {
   %hdr = buffer.view %meta[%o] : buffer -> view<4xi32>
   %recs = buffer.view %meta[%o16] : buffer -> view<4x9xi32>
   %pm = buffer.view %pack_meta[%o] : buffer -> view<16xi32>
-  %toks = buffer.view %tokens[%o] : buffer -> view<4096xi32>
   %pr = buffer.view %preds[%o] : buffer -> view<8xi32>
   %chdr = buffer.view %committed[%o] : buffer -> view<4xi32>
   %crecs = buffer.view %committed[%o16] : buffer -> view<4x9xi32>
@@ -102381,7 +102340,9 @@ kernel.def export("g_spec_accept_c8") @g_spec_accept_c8() {
         %lt_cr = scalar.cmpi slt, %oo, %credit : i32
         %raw_r = index.add %cur, %k : index
         %raw_b = index.assume %raw_r [range(%raw_r, 0, 4095)] : index
-        %draft_tok = view.load %toks[%raw_b] : view<4096xi32> -> i32
+        %read_at = func.call @packet_offset(%meta, %raw_b) : (buffer, index) -> (offset)
+        %read_id = buffer.view %tokens[%read_at] : buffer -> view<1xi32>
+        %draft_tok = view.load %read_id[0] : view<1xi32> -> i32
         %eq_tok = scalar.cmpi eq, %pv, %draft_tok : i32
         %a0 = scalar.andi %go_ok, %ne_eos : i1
         %a1 = scalar.andi %a0, %lt_cr : i1
@@ -107355,7 +107316,7 @@ kernel.def export("warm_embed_c32") @warm_embed_c32() {
   %wg = index.constant 128 : index
   %c1 = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %c1) workgroup_size(%wg, %c1, %c1) : index
-} launch(%tokens: buffer, %w_raw: buffer, %w_pm: buffer, %embedding: buffer, %out: buffer) {
+} launch(%meta: buffer, %tokens: buffer, %w_raw: buffer, %w_pm: buffer, %embedding: buffer, %out: buffer) {
   %o = index.constant 0 : offset
   %tile = kernel.workgroup.id<x> : index
   %p = kernel.workgroup.id<y> : index
@@ -107371,20 +107332,8 @@ kernel.def export("warm_embed_c32") @warm_embed_c32() {
     %raw_i = index.cast %rawb : i32 to index
     %c128 = index.constant 128 : index
     %col = index.madd %tile, %c128, %l : index
-    %toks = buffer.view %tokens[%o] : buffer -> view<4096xi32>
-    %tbl = buffer.view %embedding[%o] : buffer -> view<262144x3072xbf16>
     %y = buffer.view %out[%o] : buffer -> view<32x3072xf32>
-    %id = view.load %toks[%raw_i] : view<4096xi32> -> i32
-    %lim = scalar.constant 262144 : i32
-    %z32 = scalar.constant 0 : i32
-    %zf = scalar.constant 0.0 : f32
-    %ok = scalar.cmpi ult, %id, %lim : i32
-    %safe = scf.select %ok, %id, %z32 : i32
-    %idx = index.cast %safe : i32 to index
-    %row = index.assume %idx [range(%idx, 0, 262143)] : index
-    %b = view.load %tbl[%row, %col] : view<262144x3072xbf16> -> bf16
-    %v = scalar.extf %b : bf16 to f32
-    %ov = scf.select %ok, %v, %zf : f32
+    %ov = func.call @pixtral_embed(%meta, %tokens, %tokens, %embedding, %raw_i, %col) : (buffer, buffer, buffer, buffer, index, index) -> (f32)
     view.store %ov, %y[%p, %col] : f32, view<32x3072xf32>
   }
   kernel.return
@@ -116603,7 +116552,8 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %t13b = index.constant 12288 : offset
   %t13 = buffer.alloca<global> align(256) %t13b : buffer
 
-  kernel.launch @nemo_embed(%tokens, %w0, %t3) : (buffer, view<1610612736xi8>, buffer)
+  %single_slot = index.constant 0 : index
+  kernel.launch @nemo_embed(%metadata, %single_slot, %tokens, %w0, %t3) : (buffer, index, buffer, view<1610612736xi8>, buffer)
 
   kernel.launch @step_readnorm(%t3, %w1, %w2, %t9) : (buffer, view<6xi8>, view<6144xi8>, buffer)
   kernel.launch @nemo_snapshot(%t3, %t5) : (buffer, buffer)
@@ -121146,7 +121096,7 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %a4_t11 = buffer.alloca<global> align(256) %a4_t11b : buffer
   %a4_t13b = index.constant 49152 : offset
   %a4_t13 = buffer.alloca<global> align(256) %a4_t13b : buffer
-  kernel.launch @v4_nemo_embed(%tokens, %w0, %a4_t3) : (buffer, view<1610612736xi8>, buffer)
+  kernel.launch @v4_nemo_embed(%metadata, %tokens, %w0, %a4_t3) : (buffer, buffer, view<1610612736xi8>, buffer)
   kernel.launch @v4_step_readnorm(%a4_t3, %w1, %w2, %a4_t9) : (buffer, view<6xi8>, view<6144xi8>, buffer)
   %a4_t22b = index.constant 49152 : offset
   %a4_t22 = buffer.alloca<global> align(256) %a4_t22b : buffer
@@ -124196,7 +124146,7 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %a8_t11 = buffer.alloca<global> align(256) %a8_t11b : buffer
   %a8_t13b = index.constant 98304 : offset
   %a8_t13 = buffer.alloca<global> align(256) %a8_t13b : buffer
-  kernel.launch @v8_nemo_embed(%tokens, %w0, %a8_t3) : (buffer, view<1610612736xi8>, buffer)
+  kernel.launch @v8_nemo_embed(%metadata, %tokens, %w0, %a8_t3) : (buffer, buffer, view<1610612736xi8>, buffer)
   kernel.launch @v8_step_readnorm(%a8_t3, %w1, %w2, %a8_t9) : (buffer, view<6xi8>, view<6144xi8>, buffer)
   %a8_t22b = index.constant 98304 : offset
   %a8_t22 = buffer.alloca<global> align(256) %a8_t22b : buffer
@@ -127830,7 +127780,7 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %apf_pref_t11 = buffer.alloca<global> align(256) %apf_pref_t11b : buffer
   %apf_pref_t13b = index.constant 50331648 : offset
   %apf_pref_t13 = buffer.alloca<global> align(256) %apf_pref_t13b : buffer
-  kernel.launch @pp_nemo_embed(%tokens, %w0, %apf_pref_t3) : (buffer, view<1610612736xi8>, buffer)
+  kernel.launch @pp_nemo_embed(%metadata, %tokens, %tokens, %w0, %apf_pref_t3) : (buffer, buffer, buffer, view<1610612736xi8>, buffer)
   kernel.launch @pp_res_readnorm_pack_only(%apf_pref_t3, %w1, %w2, %apf_dense64_x, %apf_tmeta) : (buffer, view<6xi8>, view<6144xi8>, buffer, buffer)
   %apf_pref_t22b = index.constant 50331648 : offset
   %apf_pref_t22 = buffer.alloca<global> align(256) %apf_pref_t22b : buffer
@@ -136367,7 +136317,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t11 = buffer.alloca<global> align(256) %t11b : buffer
   %t13b = index.constant 24576 : offset
   %t13 = buffer.alloca<global> align(256) %t13b : buffer
-  kernel.launch @verify_nemo_embed(%tokens, %w0, %t3) : (buffer, view<1610612736xi8>, buffer)
+  kernel.launch @verify_nemo_embed(%metadata, %tokens, %w0, %t3) : (buffer, buffer, view<1610612736xi8>, buffer)
   kernel.launch @verify_step_readnorm(%t3, %w1, %w2, %t9) : (buffer, view<6xi8>, view<6144xi8>, buffer)
   %t22b = index.constant 24576 : offset
   %t22 = buffer.alloca<global> align(256) %t22b : buffer
@@ -136604,7 +136554,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t348b = index.constant 6144 : offset
   %t348 = buffer.alloca<global> align(256) %t348b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w78, %t334, %w80, %t348) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t334, %w79, %tokens, %t336, %t338) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t334, %w79, %tokens, %t336, %t338) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t336, %share0) : (buffer, buffer)
   %t351b = index.constant 327680 : offset
   %t351 = buffer.alloca<global> align(256) %t351b : buffer
@@ -136695,7 +136645,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t488b = index.constant 6144 : offset
   %t488 = buffer.alloca<global> align(256) %t488b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w112, %t474, %w114, %t488) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t474, %w113, %tokens, %t476, %t478) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t474, %w113, %tokens, %t476, %t478) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t476, %share1) : (buffer, buffer)
   %t491b = index.constant 327680 : offset
   %t491 = buffer.alloca<global> align(256) %t491b : buffer
@@ -136786,7 +136736,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t628b = index.constant 6144 : offset
   %t628 = buffer.alloca<global> align(256) %t628b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w146, %t614, %w148, %t628) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t614, %w147, %tokens, %t616, %t618) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t614, %w147, %tokens, %t616, %t618) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t616, %share2) : (buffer, buffer)
   %t631b = index.constant 327680 : offset
   %t631 = buffer.alloca<global> align(256) %t631b : buffer
@@ -136922,7 +136872,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t806b = index.constant 6144 : offset
   %t806 = buffer.alloca<global> align(256) %t806b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w188, %t792, %w190, %t806) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t792, %w189, %tokens, %t794, %t796) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t792, %w189, %tokens, %t794, %t796) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t794, %share3) : (buffer, buffer)
   %t809b = index.constant 327680 : offset
   %t809 = buffer.alloca<global> align(256) %t809b : buffer
@@ -137013,7 +136963,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t946b = index.constant 6144 : offset
   %t946 = buffer.alloca<global> align(256) %t946b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w222, %t932, %w224, %t946) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t932, %w223, %tokens, %t934, %t936) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t932, %w223, %tokens, %t934, %t936) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t934, %share4) : (buffer, buffer)
   %t949b = index.constant 327680 : offset
   %t949 = buffer.alloca<global> align(256) %t949b : buffer
@@ -137104,7 +137054,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t1086b = index.constant 6144 : offset
   %t1086 = buffer.alloca<global> align(256) %t1086b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w256, %t1072, %w258, %t1086) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t1072, %w257, %tokens, %t1074, %t1076) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t1072, %w257, %tokens, %t1074, %t1076) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t1074, %share5) : (buffer, buffer)
   %t1089b = index.constant 327680 : offset
   %t1089 = buffer.alloca<global> align(256) %t1089b : buffer
@@ -137195,7 +137145,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t1226b = index.constant 6144 : offset
   %t1226 = buffer.alloca<global> align(256) %t1226b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w290, %t1212, %w292, %t1226) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t1212, %w291, %tokens, %t1214, %t1216) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t1212, %w291, %tokens, %t1214, %t1216) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t1214, %share6) : (buffer, buffer)
   %t1229b = index.constant 327680 : offset
   %t1229 = buffer.alloca<global> align(256) %t1229b : buffer
@@ -137331,7 +137281,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t1404b = index.constant 6144 : offset
   %t1404 = buffer.alloca<global> align(256) %t1404b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w332, %t1390, %w334, %t1404) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t1390, %w333, %tokens, %t1392, %t1394) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t1390, %w333, %tokens, %t1392, %t1394) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t1392, %share7) : (buffer, buffer)
   %t1407b = index.constant 327680 : offset
   %t1407 = buffer.alloca<global> align(256) %t1407b : buffer
@@ -137422,7 +137372,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t1544b = index.constant 6144 : offset
   %t1544 = buffer.alloca<global> align(256) %t1544b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w366, %t1530, %w368, %t1544) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t1530, %w367, %tokens, %t1532, %t1534) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t1530, %w367, %tokens, %t1532, %t1534) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t1532, %share8) : (buffer, buffer)
   %t1547b = index.constant 327680 : offset
   %t1547 = buffer.alloca<global> align(256) %t1547b : buffer
@@ -137513,7 +137463,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t1684b = index.constant 6144 : offset
   %t1684 = buffer.alloca<global> align(256) %t1684b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w400, %t1670, %w402, %t1684) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t1670, %w401, %tokens, %t1672, %t1674) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t1670, %w401, %tokens, %t1672, %t1674) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t1672, %share9) : (buffer, buffer)
   %t1687b = index.constant 327680 : offset
   %t1687 = buffer.alloca<global> align(256) %t1687b : buffer
@@ -137604,7 +137554,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t1824b = index.constant 6144 : offset
   %t1824 = buffer.alloca<global> align(256) %t1824b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w434, %t1810, %w436, %t1824) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t1810, %w435, %tokens, %t1812, %t1814) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t1810, %w435, %tokens, %t1812, %t1814) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t1812, %share10) : (buffer, buffer)
   %t1827b = index.constant 327680 : offset
   %t1827 = buffer.alloca<global> align(256) %t1827b : buffer
@@ -137740,7 +137690,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t2002b = index.constant 6144 : offset
   %t2002 = buffer.alloca<global> align(256) %t2002b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w476, %t1988, %w478, %t2002) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t1988, %w477, %tokens, %t1990, %t1992) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t1988, %w477, %tokens, %t1990, %t1992) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t1990, %share11) : (buffer, buffer)
   %t2005b = index.constant 327680 : offset
   %t2005 = buffer.alloca<global> align(256) %t2005b : buffer
@@ -137831,7 +137781,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t2142b = index.constant 6144 : offset
   %t2142 = buffer.alloca<global> align(256) %t2142b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w510, %t2128, %w512, %t2142) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t2128, %w511, %tokens, %t2130, %t2132) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t2128, %w511, %tokens, %t2130, %t2132) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t2130, %share12) : (buffer, buffer)
   %t2145b = index.constant 327680 : offset
   %t2145 = buffer.alloca<global> align(256) %t2145b : buffer
@@ -137922,7 +137872,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t2282b = index.constant 6144 : offset
   %t2282 = buffer.alloca<global> align(256) %t2282b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w544, %t2268, %w546, %t2282) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t2268, %w545, %tokens, %t2270, %t2272) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t2268, %w545, %tokens, %t2270, %t2272) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t2270, %share13) : (buffer, buffer)
   %t2285b = index.constant 327680 : offset
   %t2285 = buffer.alloca<global> align(256) %t2285b : buffer
@@ -138013,7 +137963,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t2422b = index.constant 6144 : offset
   %t2422 = buffer.alloca<global> align(256) %t2422b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w578, %t2408, %w580, %t2422) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t2408, %w579, %tokens, %t2410, %t2412) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t2408, %w579, %tokens, %t2410, %t2412) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t2410, %share14) : (buffer, buffer)
   %t2425b = index.constant 327680 : offset
   %t2425 = buffer.alloca<global> align(256) %t2425b : buffer
@@ -138149,7 +138099,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t2600b = index.constant 6144 : offset
   %t2600 = buffer.alloca<global> align(256) %t2600b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w620, %t2586, %w622, %t2600) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t2586, %w621, %tokens, %t2588, %t2590) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t2586, %w621, %tokens, %t2588, %t2590) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t2588, %share15) : (buffer, buffer)
   %t2603b = index.constant 327680 : offset
   %t2603 = buffer.alloca<global> align(256) %t2603b : buffer
@@ -138240,7 +138190,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t2740b = index.constant 6144 : offset
   %t2740 = buffer.alloca<global> align(256) %t2740b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w654, %t2726, %w656, %t2740) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t2726, %w655, %tokens, %t2728, %t2730) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t2726, %w655, %tokens, %t2728, %t2730) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t2728, %share16) : (buffer, buffer)
   %t2743b = index.constant 327680 : offset
   %t2743 = buffer.alloca<global> align(256) %t2743b : buffer
@@ -138331,7 +138281,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t2880b = index.constant 6144 : offset
   %t2880 = buffer.alloca<global> align(256) %t2880b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w688, %t2866, %w690, %t2880) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t2866, %w689, %tokens, %t2868, %t2870) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t2866, %w689, %tokens, %t2868, %t2870) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t2868, %share17) : (buffer, buffer)
   %t2883b = index.constant 327680 : offset
   %t2883 = buffer.alloca<global> align(256) %t2883b : buffer
@@ -138422,7 +138372,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t3020b = index.constant 6144 : offset
   %t3020 = buffer.alloca<global> align(256) %t3020b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w722, %t3006, %w724, %t3020) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t3006, %w723, %tokens, %t3008, %t3010) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t3006, %w723, %tokens, %t3008, %t3010) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t3008, %share18) : (buffer, buffer)
   %t3023b = index.constant 327680 : offset
   %t3023 = buffer.alloca<global> align(256) %t3023b : buffer
@@ -138558,7 +138508,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t3198b = index.constant 6144 : offset
   %t3198 = buffer.alloca<global> align(256) %t3198b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w764, %t3184, %w766, %t3198) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t3184, %w765, %tokens, %t3186, %t3188) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t3184, %w765, %tokens, %t3186, %t3188) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t3186, %share19) : (buffer, buffer)
   %t3201b = index.constant 327680 : offset
   %t3201 = buffer.alloca<global> align(256) %t3201b : buffer
@@ -138649,7 +138599,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t3338b = index.constant 6144 : offset
   %t3338 = buffer.alloca<global> align(256) %t3338b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w798, %t3324, %w800, %t3338) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t3324, %w799, %tokens, %t3326, %t3328) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t3324, %w799, %tokens, %t3326, %t3328) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t3326, %share20) : (buffer, buffer)
   %t3341b = index.constant 327680 : offset
   %t3341 = buffer.alloca<global> align(256) %t3341b : buffer
@@ -138740,7 +138690,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t3478b = index.constant 6144 : offset
   %t3478 = buffer.alloca<global> align(256) %t3478b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w832, %t3464, %w834, %t3478) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t3464, %w833, %tokens, %t3466, %t3468) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t3464, %w833, %tokens, %t3466, %t3468) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t3466, %share21) : (buffer, buffer)
   %t3481b = index.constant 327680 : offset
   %t3481 = buffer.alloca<global> align(256) %t3481b : buffer
@@ -138831,7 +138781,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t3618b = index.constant 6144 : offset
   %t3618 = buffer.alloca<global> align(256) %t3618b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w866, %t3604, %w868, %t3618) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t3604, %w867, %tokens, %t3606, %t3608) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t3604, %w867, %tokens, %t3606, %t3608) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t3606, %share22) : (buffer, buffer)
   %t3621b = index.constant 327680 : offset
   %t3621 = buffer.alloca<global> align(256) %t3621b : buffer
@@ -138967,7 +138917,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t3796b = index.constant 6144 : offset
   %t3796 = buffer.alloca<global> align(256) %t3796b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w908, %t3782, %w910, %t3796) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t3782, %w909, %tokens, %t3784, %t3786) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t3782, %w909, %tokens, %t3784, %t3786) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t3784, %share23) : (buffer, buffer)
   %t3799b = index.constant 327680 : offset
   %t3799 = buffer.alloca<global> align(256) %t3799b : buffer
@@ -139058,7 +139008,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t3936b = index.constant 6144 : offset
   %t3936 = buffer.alloca<global> align(256) %t3936b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w942, %t3922, %w944, %t3936) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t3922, %w943, %tokens, %t3924, %t3926) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t3922, %w943, %tokens, %t3924, %t3926) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t3924, %share24) : (buffer, buffer)
   %t3939b = index.constant 327680 : offset
   %t3939 = buffer.alloca<global> align(256) %t3939b : buffer
@@ -139149,7 +139099,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t4076b = index.constant 6144 : offset
   %t4076 = buffer.alloca<global> align(256) %t4076b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w976, %t4062, %w978, %t4076) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t4062, %w977, %tokens, %t4064, %t4066) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t4062, %w977, %tokens, %t4064, %t4066) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t4064, %share25) : (buffer, buffer)
   %t4079b = index.constant 327680 : offset
   %t4079 = buffer.alloca<global> align(256) %t4079b : buffer
@@ -139285,7 +139235,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t4254b = index.constant 6144 : offset
   %t4254 = buffer.alloca<global> align(256) %t4254b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w1018, %t4240, %w1020, %t4254) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t4240, %w1019, %tokens, %t4242, %t4244) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t4240, %w1019, %tokens, %t4242, %t4244) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t4242, %share26) : (buffer, buffer)
   %t4257b = index.constant 327680 : offset
   %t4257 = buffer.alloca<global> align(256) %t4257b : buffer
@@ -139376,7 +139326,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t4394b = index.constant 6144 : offset
   %t4394 = buffer.alloca<global> align(256) %t4394b : buffer
   kernel.launch @verify_fuse_512_768_round(%t11, %w1052, %t4380, %w1054, %t4394) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer)
-  kernel.launch @verify_moe_route_2g(%t4380, %w1053, %tokens, %t4382, %t4384) : (buffer, view<2048xi8>, buffer, buffer, buffer)
+  kernel.launch @verify_moe_route_2g(%metadata, %t4380, %w1053, %tokens, %t4382, %t4384) : (buffer, buffer, view<2048xi8>, buffer, buffer, buffer)
   kernel.launch @verify_moe_match_2g(%t4382, %share27) : (buffer, buffer)
   %t4397b = index.constant 327680 : offset
   %t4397 = buffer.alloca<global> align(256) %t4397b : buffer
@@ -139549,7 +139499,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %v4_t11 = buffer.alloca<global> align(256) %v4_t11b : buffer
   %v4_t13b = index.constant 49152 : offset
   %v4_t13 = buffer.alloca<global> align(256) %v4_t13b : buffer
-  kernel.launch @v4_nemo_embed(%tokens, %w0, %v4_t3) : (buffer, view<1610612736xi8>, buffer)
+  kernel.launch @v4_nemo_embed(%metadata, %tokens, %w0, %v4_t3) : (buffer, buffer, view<1610612736xi8>, buffer)
   kernel.launch @v4_step_readnorm(%v4_t3, %w1, %w2, %v4_t9) : (buffer, view<6xi8>, view<6144xi8>, buffer)
   %v4_t22b = index.constant 49152 : offset
   %v4_t22 = buffer.alloca<global> align(256) %v4_t22b : buffer
@@ -142612,7 +142562,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %v8_t11 = buffer.alloca<global> align(256) %v8_t11b : buffer
   %v8_t13b = index.constant 98304 : offset
   %v8_t13 = buffer.alloca<global> align(256) %v8_t13b : buffer
-  kernel.launch @v8c_nemo_embed(%tokens, %v8_raw, %w0, %v8_t3) : (buffer, buffer, view<1610612736xi8>, buffer)
+  kernel.launch @v8c_nemo_embed(%metadata, %tokens, %v8_raw, %w0, %v8_t3) : (buffer, buffer, buffer, view<1610612736xi8>, buffer)
   kernel.launch @v8c_step_readnorm(%v8_t3, %w1, %w2, %v8_t9, %v8_pm) : (buffer, view<6xi8>, view<6144xi8>, buffer, buffer)
   %v8_t22b = index.constant 98304 : offset
   %v8_t22 = buffer.alloca<global> align(256) %v8_t22b : buffer
@@ -145639,7 +145589,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
       } else {
   %vpf_meta_b = index.constant 256 : offset
   %vpf_meta = buffer.alloca<global> align(256) %vpf_meta_b : buffer
-  %vpf_tok_b = index.constant 16384 : offset
+  %vpf_tok_b = index.constant 131072 : offset
   %vpf_tokens = buffer.alloca<global> align(256) %vpf_tok_b : buffer
   kernel.launch @vpf_pack_meta(%metadata, %vpf_meta) : (buffer, buffer)
   kernel.launch @vpf_pack_tokens(%metadata, %vpf_meta, %tokens, %vpf_tokens) : (buffer, buffer, buffer, buffer)
@@ -146253,7 +146203,7 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %vpf_pref_t11 = buffer.alloca<global> align(256) %vpf_pref_t11b : buffer
   %vpf_pref_t13b = index.constant 50331648 : offset
   %vpf_pref_t13 = buffer.alloca<global> align(256) %vpf_pref_t13b : buffer
-  kernel.launch @pp_nemo_embed(%vpf_tokens, %w0, %vpf_pref_t3) : (buffer, view<1610612736xi8>, buffer)
+  kernel.launch @pp_nemo_embed(%vpf_meta, %tokens, %vpf_tokens, %w0, %vpf_pref_t3) : (buffer, buffer, buffer, view<1610612736xi8>, buffer)
   kernel.launch @pp_res_readnorm_pack_only(%vpf_pref_t3, %w1, %w2, %vpf_dense64_x, %vpf_tmeta) : (buffer, view<6xi8>, view<6144xi8>, buffer, buffer)
   %vpf_pref_t22b = index.constant 50331648 : offset
   %vpf_pref_t22 = buffer.alloca<global> align(256) %vpf_pref_t22b : buffer
@@ -153659,7 +153609,7 @@ command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer,
   %wm2_ri = buffer.alloca<global> align(256) %wm2_ri_b : buffer
   kernel.launch @warm_pair_m_2(%metadata, %target, %carry, %wm2_prd, %wm2_pos, %wm2_row) : (buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @warm_save_m_2(%metadata, %target, %carry) : (buffer, buffer, buffer)
-  kernel.launch @draft2_spec_pair_embed(%tokens, %w0, %wm2_d0) : (buffer, view<1610612736xi8>, buffer)
+  kernel.launch @draft2_spec_pair_embed(%metadata, %tokens, %w0, %wm2_d0) : (buffer, buffer, view<1610612736xi8>, buffer)
   kernel.launch @draft2_pp_nemo_norm_3072(%wm2_d0, %mtp20, %wm2_d1) : (buffer, view<6144xi8>, buffer)
   kernel.launch @draft2_pp_nemo_norm_3072(%wm2_prd, %mtp21, %wm2_d2) : (buffer, view<6144xi8>, buffer)
   kernel.launch @draft2_spec_pair_concat(%wm2_d1, %wm2_d2, %wm2_d12) : (buffer, buffer, buffer)
@@ -153702,7 +153652,7 @@ command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer,
   %wm4_ri = buffer.alloca<global> align(256) %wm4_ri_b : buffer
   kernel.launch @warm_pair_m_4(%metadata, %target, %carry, %wm4_prd, %wm4_pos, %wm4_row) : (buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @warm_save_m_4(%metadata, %target, %carry) : (buffer, buffer, buffer)
-  kernel.launch @draft4_embed(%tokens, %w0, %wm4_d0) : (buffer, view<1610612736xi8>, buffer)
+  kernel.launch @draft4_embed(%metadata, %tokens, %w0, %wm4_d0) : (buffer, buffer, view<1610612736xi8>, buffer)
   kernel.launch @mtp_norm_3072_4(%wm4_d0, %mtp20, %wm4_d1) : (buffer, view<6144xi8>, buffer)
   kernel.launch @mtp_norm_3072_4(%wm4_prd, %mtp21, %wm4_d2) : (buffer, view<6144xi8>, buffer)
   kernel.launch @mtp_concat_4(%wm4_d1, %wm4_d2, %wm4_d12) : (buffer, buffer, buffer)
@@ -153752,7 +153702,7 @@ command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer,
   kernel.launch @warm_pack_meta_32(%metadata, %wc_raw, %wc_pos, %wc_row, %wc_prev, %wc_pm) : (buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @warm_gather_c32(%target, %carry, %wc_row, %wc_prev, %wc_pm, %wc_prd) : (buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @warm_save_m_4096(%metadata, %target, %carry) : (buffer, buffer, buffer)
-  kernel.launch @warm_embed_c32(%tokens, %wc_raw, %wc_pm, %w0, %wc_d0) : (buffer, buffer, buffer, view<1610612736xi8>, buffer)
+  kernel.launch @warm_embed_c32(%metadata, %tokens, %wc_raw, %wc_pm, %w0, %wc_d0) : (buffer, buffer, buffer, buffer, view<1610612736xi8>, buffer)
   kernel.launch @warm_norm_3072_c32(%wc_d0, %mtp20, %wc_pm, %wc_d1) : (buffer, view<6144xi8>, buffer, buffer)
   kernel.launch @warm_norm_3072_c32(%wc_prd, %mtp21, %wc_pm, %wc_d2) : (buffer, view<6144xi8>, buffer, buffer)
   kernel.launch @warm_concat_c32(%wc_d1, %wc_d2, %wc_pm, %wc_d12) : (buffer, buffer, buffer, buffer)
@@ -153793,7 +153743,7 @@ command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer,
   %w16_rows = buffer.alloca<global> align(256) %w16_rows_b : buffer
   kernel.launch @warm_pair_m_16(%metadata, %target, %carry, %w16_paired, %w16_positions, %w16_rows) : (buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @warm_save_m_16(%metadata, %target, %carry) : (buffer, buffer, buffer)
-  kernel.launch @draft16_spec_pair_embed(%tokens, %w0, %w16_d0) : (buffer, view<1610612736xi8>, buffer)
+  kernel.launch @draft16_spec_pair_embed(%metadata, %tokens, %w0, %w16_d0) : (buffer, buffer, view<1610612736xi8>, buffer)
   kernel.launch @draft16_pp_nemo_norm_3072(%w16_d0, %mtp20, %w16_d1) : (buffer, view<6144xi8>, buffer)
   kernel.launch @draft16_pp_nemo_norm_3072(%w16_paired, %mtp21, %w16_d2) : (buffer, view<6144xi8>, buffer)
   kernel.launch @draft16_spec_pair_concat(%w16_d1, %w16_d2, %w16_d12) : (buffer, buffer, buffer)
@@ -153836,7 +153786,7 @@ command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer,
   %w64_rows = buffer.alloca<global> align(256) %w64_rows_b : buffer
   kernel.launch @warm_pair_m_64(%metadata, %target, %carry, %w64_paired, %w64_positions, %w64_rows) : (buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @warm_save_m_64(%metadata, %target, %carry) : (buffer, buffer, buffer)
-  kernel.launch @draft64_spec_pair_embed(%tokens, %w0, %w64_d0) : (buffer, view<1610612736xi8>, buffer)
+  kernel.launch @draft64_spec_pair_embed(%metadata, %tokens, %w0, %w64_d0) : (buffer, buffer, view<1610612736xi8>, buffer)
   kernel.launch @draft64_pp_nemo_norm_3072(%w64_d0, %mtp20, %w64_d1) : (buffer, view<6144xi8>, buffer)
   kernel.launch @draft64_pp_nemo_norm_3072(%w64_paired, %mtp21, %w64_d2) : (buffer, view<6144xi8>, buffer)
   kernel.launch @draft64_spec_pair_concat(%w64_d1, %w64_d2, %w64_d12) : (buffer, buffer, buffer)
@@ -153873,7 +153823,7 @@ command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer,
   %w1024_rows = buffer.alloca<global> align(256) %w1024_rows_b : buffer
   kernel.launch @warm_pair_m_4096(%metadata, %target, %carry, %w1024_paired, %w1024_positions, %w1024_rows) : (buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @warm_save_m_4096(%metadata, %target, %carry) : (buffer, buffer, buffer)
-  kernel.launch @draft1024_spec_pair_embed(%tokens, %w0, %w1024_d0) : (buffer, view<1610612736xi8>, buffer)
+  kernel.launch @draft1024_spec_pair_embed(%metadata, %tokens, %w0, %w1024_d0) : (buffer, buffer, view<1610612736xi8>, buffer)
   %half0_off = index.constant 0 : offset
   %half0 = buffer.view %w1024_d12[%half0_off] : buffer -> view<3145728xi8>
   %half1_off = index.constant 3145728 : offset
@@ -156332,9 +156282,8 @@ command.def public @llm_seam() launch(%weights: buffer, %residual: buffer, %meta
   %t13b = index.constant 12288 : offset
   %t13 = buffer.alloca<global> align(256) %t13b : buffer
 
-  %seam_token_off = index.constant 4096 : offset
-  %seam_token = buffer.view %tokens[%seam_token_off] : buffer -> view<1xi32>
-  kernel.launch @nemo_embed(%seam_token, %w0, %t3) : (view<1xi32>, view<1610612736xi8>, buffer)
+  %seam_slot = index.constant 1024 : index
+  kernel.launch @nemo_embed(%metadata, %seam_slot, %tokens, %w0, %t3) : (buffer, index, buffer, view<1610612736xi8>, buffer)
 
   kernel.launch @step_readnorm(%t3, %w1, %w2, %t9) : (buffer, view<6xi8>, view<6144xi8>, buffer)
   kernel.launch @nemo_snapshot(%t3, %t5) : (buffer, buffer)
@@ -160853,4 +160802,3 @@ command.def public @llm_seam() launch(%weights: buffer, %residual: buffer, %meta
 
   command.return
 }
-

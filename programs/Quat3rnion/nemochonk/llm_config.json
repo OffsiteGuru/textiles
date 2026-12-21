@@ -1,1 +1,39 @@
-{"chat": {"system_prefix": "[SYSTEM_PROMPT]", "system_suffix": "[/SYSTEM_PROMPT]", "user_prefix": "[INST]", "suffix": "[/INST]", "assistant_prefix": "", "assistant_suffix": "</s>", "bos": "<s>", "terminal": "</s>", "generation_prompt": "[THINK][/THINK]", "generation_prompt_plain": "[THINK][/THINK]", "call_format": "none", "think_open": "[THINK]", "think_close": "[/THINK]"}, "vocab": 262144, "draft": {"kind": "mtp", "depth": 1}}
+{
+  "chat": {
+    "call_format": "mistral_v15",
+    "terminal": "</s>",
+    "bos": "<s>",
+    "think_open": "[THINK]",
+    "think_close": "[/THINK]",
+    "call_marker": "[TOOL_CALLS]",
+    "reasoning_efforts": [
+      "low",
+      "high",
+      "max"
+    ],
+    "reasoning_default": "high",
+    "thinking": "always",
+    "reasoning_instructions": {
+      "low": "[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS]",
+      "high": "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS]",
+      "max": "[MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS]"
+    },
+    "reasoning_effort_default": "high"
+  },
+  "vision": {
+    "family": "pixtral",
+    "patch": 14,
+    "merge": 2,
+    "max_side": 1540,
+    "markers": {
+      "img": 10,
+      "img_break": 12,
+      "img_end": 13
+    }
+  },
+  "vocab": 262144,
+  "draft": {
+    "kind": "mtp",
+    "depth": 1
+  }
+}

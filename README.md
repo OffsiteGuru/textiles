@@ -35,7 +35,7 @@ for a non-default weight variant, so variants can be installed side by side).
 Choose a new directory outside the checkout. The installer does not replace an
 existing installation.
 
-The installer uses the `chat` preset and downloads only the model parameter
+The installer uses the `chat` preset and downloads the model and optional vision parameter
 files from `@prepared/`. It does not convert source checkpoints. By default,
 `model.json` supplies the Hugging Face repository and revision in
 `origins.prepared`. Programs that offer multiple prepared weight flavors
@@ -46,11 +46,10 @@ specify a replacement default pin in a program README, put
 commit ID. `--weights User/Repo@SHA` overrides both. Use only trusted
 programs and weights that match the program's layout.
 
-NemoChonk requires 31 files with in-place coalesced expert weights. It defaults
-to the public `stock` checkpoint (`mistralai/NemoChonk-Nano-95B-A7B-Preview`)
-and also supports `--variant abliterated` (private prepared weights; run
-`hf auth login` first). The installer rejects its older 32-file conversion-only
-revision.
+NemoChonk requires 31 text files with in-place coalesced expert weights and
+`parameter/vision.safetensors`. The default is the public stock package.
+Use `--variant abliterated` for the public abliterated package. You can also
+[convert the source checkpoint](programs/Quat3rnion/nemochonk/README.md#prepare-a-local-package).
 
 ## Run a prepared program manually
 

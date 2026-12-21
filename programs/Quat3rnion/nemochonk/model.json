@@ -2,15 +2,25 @@
   "schema_version": 1,
   "model": {
     "id": "Quat3rnion/nemochonk",
-    "name": "NemoChonk Nano 95B-A7B Preview (abliterated)"
+    "name": "NemoChonk Nano 95B-A7B Preview"
   },
   "origins": {
     "prepared": {
       "kind": "hf",
-      "repository": "Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom",
-      "revision": "a909b3601fb0acfe103c8e49c1dcc5a907a5197b"
+      "repository": "Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-Halogen-Loom",
+      "revision": "117671117a41ca96ee1f6361920d1b4fab40686e"
     },
     "checkpoint": {
+      "kind": "hf",
+      "repository": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "revision": "8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07"
+    },
+    "prepared_abliterated": {
+      "kind": "hf",
+      "repository": "Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom",
+      "revision": "960ca4a1b13b6c41b8eca3408b437d2405812b0b"
+    },
+    "checkpoint_abliterated": {
       "kind": "hf",
       "repository": "Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated",
       "revision": "945f590642a107e70afecc58303282876cf4a112"
@@ -19,7 +29,10 @@
   "services": {
     "chat": {
       "kind": "text",
-      "version": 1
+      "version": 1,
+      "components": {
+        "image": {"version": 1}
+      }
     }
   },
   "programs": {
@@ -34,10 +47,14 @@
         },
         "program/control.loom",
         "program/storage.loom",
-        "program/service.loom"
+        "program/service.loom",
+        "program/vision_prepare.loom",
+        "program/vision_control.loom"
       ],
       "libraries": [
-        "program/llm.loom"
+        "program/llm.loom",
+        "program/vision_stages.loom",
+        "program/vision_encoder.loom"
       ]
     }
   },
@@ -177,6 +194,15 @@
                 },
                 {
                   "path": "parameter/aq.safetensors",
+                  "format": "safetensors"
+                }
+              ]
+            },
+            "vision": {
+              "origin": "@prepared/",
+              "files": [
+                {
+                  "path": "parameter/vision.safetensors",
                   "format": "safetensors"
                 }
               ]
