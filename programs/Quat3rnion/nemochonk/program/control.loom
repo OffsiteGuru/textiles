@@ -364,8 +364,9 @@ func.def public @chat_reasoning() -> (i32, i32, i32) {
 }
 
 func.def public @chat_image_limits() -> (i64, i64, i64, i64, i64) {
-  // The host counts occurrences across the entire replayed conversation.
-  %maximum_count = scalar.constant 32 : i64
+  // Conservative ceiling: preserves 362 x 448x448 thumbnails and all <=32
+  // image histories while bounding pre-admission fanout and tiny-image runs.
+  %maximum_count = scalar.constant 384 : i64
   %compressed_bytes = scalar.constant 67108864 : i64
   %width = scalar.constant 4096 : i64
   %height = scalar.constant 4096 : i64
@@ -731,7 +732,39 @@ func.def @m_model_settings(%request: buffer) -> (buffer) {
   func.return %blk : buffer
 }
 
-// State bits: bit 2 (4) = first system message was consumed by chat_begin.
+// Render state: bit 2 = consumed leading system message, bit 0 = large
+// request, bits 3+ = image budget spent across all messages. Not KV state.
+func.def @image_request_flags(%bytes: i64) -> (i64) {
+  // Allow extra small images only within 96 MiB of serialized JSON. This
+  // bounds the expanded path's outer base64 payload to 128 MiB, not HTTP RAM.
+  %limit = scalar.constant 100663296 : i64
+  %large = scalar.cmpi ugt, %bytes, %limit : i64
+  %flag = scalar.extui %large : i1 to i64
+  func.return %flag : i64
+}
+
+// Keep the old 32 largest images' projected and decoded storage envelopes.
+// Large wire requests retain the previous count limit, even for thumbnails.
+func.def @image_budget(%state: i64, %charge: i64, %count: i64) -> (i64, i32) {
+  %mask = scalar.constant 1 : i64
+  %shift = scalar.constant 3 : i64
+  %max_rows = scalar.constant 3080 : i64
+  %limit = scalar.constant 98560 : i64
+  %flag = scalar.andi %state, %mask : i64
+  %large = scalar.cmpi eq, %flag, %mask : i64
+  %full = scalar.muli %count, %max_rows : i64
+  %cost = scf.select %large, %full, %charge : i64
+  %encoded = scalar.shli %cost, %shift : i64
+  %next = scalar.addi %state, %encoded : i64
+  %used = scalar.shrui %next, %shift : i64
+  %fits = scalar.cmpi ule, %used, %limit : i64
+  %ok = scalar.extui %fits : i1 to i32
+  func.return %next, %ok : i64, i32
+}
+
+// "image budget exceeded: resize images or shorten chat history"
+global.rodata.def @image_overflow = bytes("696d616765206275646765742065786365656465643a20726573697a6520696d61676573206f722073686f7274656e206368617420686973746f7279")
+
 func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64) {
   %origin = index.constant 0 : offset
   %zero64 = scalar.constant 0 : i64
@@ -805,7 +838,9 @@ func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64) {
   %settings_blk = func.call @m_model_settings(%request) : (buffer) -> (buffer)
   %bos = global.load @m_bos : buffer
   %rendered = func.call @join4(%bos, %sys_blk, %tools_blk, %settings_blk) : (buffer, buffer, buffer, buffer) -> (buffer)
-  %state = scf.select %first_sys, %four64, %zero64 : i64
+  %sys_flag = scf.select %first_sys, %four64, %zero64 : i64
+  %wire_flag = func.call @image_request_flags(%req_len) : (i64) -> (i64)
+  %state = scalar.ori %sys_flag, %wire_flag : i64
   func.return %rendered, %state : buffer, i64
 }
 
@@ -836,11 +871,14 @@ func.def public @chat_message(%raw: buffer, %role: buffer, %content: buffer, %pa
   func.call @check(%valid) : (i1)
 
   %has_parts = scalar.cmpi ne, %part_count, %zero64 : i64
-  %text, %vision_plan, %vision_count = scf.if %has_parts -> (buffer, buffer, i64) {
-    %joined, %vplan, %vcount = func.call @vision_content(%content, %parts, %frames, %part_count) : (buffer, buffer, buffer, i64) -> (buffer, buffer, i64)
-    scf.yield %joined, %vplan, %vcount : buffer, buffer, i64
+  %text, %vision_plan, %vision_count, %next_state = scf.if %has_parts -> (buffer, buffer, i64, i64) {
+    %joined, %vplan, %vcount, %charge = func.call @vision_content(%content, %parts, %frames, %part_count) : (buffer, buffer, buffer, i64) -> (buffer, buffer, i64, i64)
+    %updated, %fits = func.call @image_budget(%state, %charge, %vcount) : (i64, i64, i64) -> (i64, i32)
+    %error = global.load @image_overflow : buffer
+    func.call @require(%fits, %error) : (i32, buffer)
+    scf.yield %joined, %vplan, %vcount, %updated : buffer, buffer, i64, i64
   } else {
-    scf.yield %content, %empty, %zero64 : buffer, buffer, i64
+    scf.yield %content, %empty, %zero64, %state : buffer, buffer, i64, i64
   }
   %is_first = scalar.cmpi eq, %ordinal, %zero64 : i64
   %cons_bit = scalar.andi %state, %four64 : i64
@@ -895,7 +933,7 @@ func.def public @chat_message(%raw: buffer, %role: buffer, %content: buffer, %pa
     }
     scf.yield %out : buffer
   }
-  func.return %frag, %state, %vision_plan, %vision_count : buffer, i64, buffer, i64
+  func.return %frag, %next_state, %vision_plan, %vision_count : buffer, i64, buffer, i64
 }
 
 func.def public @chat_end(%state: i64) -> (buffer, i64) {
@@ -1820,12 +1858,20 @@ func.def @vision_geometry(%w: i32, %h: i32) -> (i32, i32, i32) {
 // Text parts joined with no separator (mistral_common concatenates content chunks). Returns (text, plan, image count).
 // Plan: per image [image_begin, image_count, marker offset in content, marker length, rows, metadata offset,
 // metadata length] then metadata [width, height] (processed pixels).
-func.def @vision_content(%content: buffer, %parts: buffer, %frames: buffer, %part_count: i64) -> (buffer, buffer, i64) {
+func.def @vision_content(%content: buffer, %parts: buffer, %frames: buffer, %part_count: i64) -> (buffer, buffer, i64, i64) {
   %origin = index.constant 0 : offset
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c4 = index.constant 4 : index
   %text_kind = scalar.constant 0 : i32
+  %image_kind = scalar.constant 1 : i32
+  %zero32 = scalar.constant 0 : i32
+  %max_side32 = scalar.constant 4096 : i32
+  %max_images64 = scalar.constant 384 : i64
+  %c16_i64 = scalar.constant 16 : i64
+  %frame_bytes = buffer.length %frames
+  %frame_bytes64 = index.cast %frame_bytes : offset to i64
+  %frame_slots64 = scalar.divui %frame_bytes64, %c16_i64 : i64
   %bounded_count = scalar.assume %part_count [range(%part_count, 1, 4096)] : i64
   %count = index.cast %bounded_count : i64 to index
   %records = buffer.view %parts[%origin] : buffer -> view<[%count]x6xi32>
@@ -1838,12 +1884,31 @@ func.def @vision_content(%content: buffer, %parts: buffer, %frames: buffer, %par
     %length64 = scalar.extui %length32 : i32 to i64
     %lb = scalar.assume %length64 [range(%length64, 0, 4294967295)] : i64
     %length = index.cast %lb : i64 to offset
+    scf.if %is_text {
+    } else {
+      // Reject unsupported non-image kinds (e.g. video_url), multi/zero-frame
+      // records, and out-of-range frame indices before indexing or charging.
+      %is_image = scalar.cmpi eq, %kind, %image_kind : i32
+      %fidx32 = view.load %records[%i, 3] : view<[%count]x6xi32> -> i32
+      %fcnt32 = view.load %records[%i, 4] : view<[%count]x6xi32> -> i32
+      %one_frame = scalar.cmpi eq, %fcnt32, %image_kind : i32
+      %fidx64 = scalar.extui %fidx32 : i32 to i64
+      %in_buf = scalar.cmpi ult, %fidx64, %frame_slots64 : i64
+      %in_cap = scalar.cmpi ult, %fidx64, %max_images64 : i64
+      %ok0 = scalar.andi %is_image, %one_frame : i1
+      %ok1 = scalar.andi %in_buf, %in_cap : i1
+      %part_ok = scalar.andi %ok0, %ok1 : i1
+      func.call @check(%part_ok) : (i1)
+    }
     %grow = scf.select %is_text, %length, %sentinel_length : offset
     %nb = index.add %b, %grow : offset
     %inc = scf.select %is_text, %c0, %c1 : index
     %nn = index.add %n, %inc : index
     scf.yield %nn, %nb : index, offset
   }
+  %images64 = index.cast %images : index to i64
+  %count_ok = scalar.cmpi ule, %images64, %max_images64 : i64
+  func.call @check(%count_ok) : (i1)
   %scratch = buffer.alloca<private> align(1) %text_bytes : buffer
   %c28 = index.constant 28 : offset
   %c8 = index.constant 8 : offset
@@ -1851,14 +1916,14 @@ func.def @vision_content(%content: buffer, %parts: buffer, %frames: buffer, %par
   %meta_bytes = index.scale %images, %c8 : index, offset -> offset
   %plan_bytes = index.add %record_bytes, %meta_bytes : offset
   %plan = buffer.alloca<private> align(4) %plan_bytes : buffer
-  %frame_bytes = buffer.length %frames
   %frame_words0 = index.cast %frame_bytes : offset to index
   %frame_words = index.div %frame_words0, %c4 : index
   %frame_view = buffer.view %frames[%origin] : buffer -> view<[%frame_words]xi32>
-  %used, %image_n = scf.for %i = [%c0 to %count step %c1](%cursor = %origin : offset, %image = %c0 : index) -> (offset, index) {
+  %zero64 = scalar.constant 0 : i64
+  %used, %image_n, %charge = scf.for %i = [%c0 to %count step %c1](%cursor = %origin : offset, %image = %c0 : index, %spent = %zero64 : i64) -> (offset, index, i64) {
     %kind = view.load %records[%i, 0] : view<[%count]x6xi32> -> i32
     %is_text = scalar.cmpi eq, %kind, %text_kind : i32
-    %nc, %ni = scf.if %is_text -> (offset, index) {
+    %nc, %ni, %cost = scf.if %is_text -> (offset, index, i64) {
       %source32 = view.load %records[%i, 1] : view<[%count]x6xi32> -> i32
       %length32 = view.load %records[%i, 2] : view<[%count]x6xi32> -> i32
       %source64 = scalar.extui %source32 : i32 to i64
@@ -1869,11 +1934,11 @@ func.def @vision_content(%content: buffer, %parts: buffer, %frames: buffer, %par
       %length = index.cast %lb : i64 to offset
       buffer.copy %content[%source], %scratch[%cursor], %length
       %after = index.add %cursor, %length : offset
-      scf.yield %after, %image : offset, index
+      scf.yield %after, %image, %zero64 : offset, index, i64
     } else {
       %frame32 = view.load %records[%i, 3] : view<[%count]x6xi32> -> i32
       %frame_count32 = view.load %records[%i, 4] : view<[%count]x6xi32> -> i32
-      %frame_bound = scalar.assume %frame32 [range(%frame32, 0, 4095)] : i32
+      %frame_bound = scalar.assume %frame32 [range(%frame32, 0, 383)] : i32
       %frame = index.cast %frame_bound : i32 to index
       %wi0 = index.mul %frame, %c4 : index
       %hi0 = index.add %wi0, %c1 : index
@@ -1881,10 +1946,32 @@ func.def @vision_content(%content: buffer, %parts: buffer, %frames: buffer, %par
       %hi = index.assume %hi0 [lt(%hi0, %frame_words)] : index
       %width = view.load %frame_view[%wi] : view<[%frame_words]xi32> -> i32
       %height = view.load %frame_view[%hi] : view<[%frame_words]xi32> -> i32
+      %w_pos = scalar.cmpi ugt, %width, %zero32 : i32
+      %h_pos = scalar.cmpi ugt, %height, %zero32 : i32
+      %w_le = scalar.cmpi ule, %width, %max_side32 : i32
+      %h_le = scalar.cmpi ule, %height, %max_side32 : i32
+      %pos_ok = scalar.andi %w_pos, %h_pos : i1
+      %le_ok = scalar.andi %w_le, %h_le : i1
+      %dims_ok = scalar.andi %pos_ok, %le_ok : i1
+      func.call @check(%dims_ok) : (i1)
       %tw, %th, %rows = func.call @vision_geometry(%width, %height) : (i32, i32) -> (i32, i32, i32)
+      // Charge the larger of projected rows and the original pixel area
+      // expressed in equivalent rows: ceil(width * height * 3080 / 4096^2).
+      %w64 = scalar.extui %width : i32 to i64
+      %h64 = scalar.extui %height : i32 to i64
+      %r64 = scalar.extui %rows : i32 to i64
+      %pixels = scalar.muli %w64, %h64 : i64
+      %max_rows = scalar.constant 3080 : i64
+      %max_pixels = scalar.constant 16777216 : i64
+      %bias = scalar.constant 16777215 : i64
+      %scaled = scalar.muli %pixels, %max_rows : i64
+      %rounded = scalar.addi %scaled, %bias : i64
+      %area = scalar.divui %rounded, %max_pixels : i64
+      %larger = scalar.cmpi ugt, %area, %r64 : i64
+      %units = scf.select %larger, %area, %r64 : i64
       buffer.copy %sentinel[%origin], %scratch[%cursor], %sentinel_length
       %c_b = index.add %cursor, %sentinel_length : offset
-      %bi = index.assume %image [range(%image, 0, 4095), lt(%image, %images)] : index
+      %bi = index.assume %image [range(%image, 0, 383), lt(%image, %images)] : index
       %rec = buffer.view %plan[%origin] : buffer -> view<[%images]x7xi32>
       %sl64 = index.cast %sentinel_length : offset to i64
       %sl32 = scalar.trunci %sl64 : i64 to i32
@@ -1906,14 +1993,14 @@ func.def @vision_content(%content: buffer, %parts: buffer, %frames: buffer, %par
       view.store %tw, %meta[0] : i32, view<2xi32>
       view.store %th, %meta[1] : i32, view<2xi32>
       %ni2 = index.add %image, %c1 : index
-      scf.yield %c_b, %ni2 : offset, index
+      scf.yield %c_b, %ni2, %units : offset, index, i64
     }
-    scf.yield %nc, %ni : offset, index
+    %sum = scalar.addi %spent, %cost : i64
+    scf.yield %nc, %ni, %sum : offset, index, i64
   }
   %text = buffer.alloca<private> align(1) %used : buffer
   buffer.copy %scratch[%origin], %text[%origin], %used
-  %images64 = index.cast %images : index to i64
-  func.return %text, %plan, %images64 : buffer, buffer, i64
+  func.return %text, %plan, %images64, %charge : buffer, buffer, i64, i64
 }
 
 // Shift the recorded offsets by the actual role prefix. Do not search user
@@ -1925,7 +2012,7 @@ func.def @vision_shift(%prefix: buffer, %plan: buffer, %count64: i64) {
   %length = buffer.length %prefix
   %length64 = index.cast %length : offset to i64
   %length32 = scalar.trunci %length64 : i64 to i32
-  %bounded = scalar.assume %count64 [range(%count64, 0, 4096)] : i64
+  %bounded = scalar.assume %count64 [range(%count64, 0, 384)] : i64
   %count = index.cast %bounded : i64 to index
   %rec = buffer.view %plan[%origin] : buffer -> view<[%count]x7xi32>
   scf.for %i = [%c0 to %count step %c1] {
@@ -1947,8 +2034,11 @@ func.def @vision_prepare_input(%text: buffer, %markers: buffer, %marker_count: i
   %c0_i32 = scalar.constant 0 : i32
   %c0_i64 = scalar.constant 0 : i64
   %c1_i64 = scalar.constant 1 : i64
+  %max_markers = scalar.constant 384 : i64
+  %marker_ok = scalar.cmpi ule, %marker_count, %max_markers : i64
+  func.call @check(%marker_ok) : (i1)
   %token_stride = index.constant 4 : offset
-  %bounded = scalar.assume %marker_count [range(%marker_count, 1, 4096)] : i64
+  %bounded = scalar.assume %marker_count [range(%marker_count, 1, 384)] : i64
   %count = index.cast %bounded : i64 to index
   %marks = buffer.view %markers[%origin] : buffer -> view<[%count]x6xi32>
   %text_end = buffer.length %text
