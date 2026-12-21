@@ -13,7 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 NEMO = "Quat3rnion/nemochonk"
 LEGACY = "a909b3601fb0acfe103c8e49c1dcc5a907a5197b"
-HALOGEN_0238_DIGEST = "@sha256:a6ac727a73fbadae8cf9333d8ef8c3f0d7036e2d25a28a07a8f56f964b112621"
+HALOGEN_02311_DIGEST = "@sha256:51ed7f47a4fa630d5f6ac5b196d3ea1a3c19a198ea8616fa06e2ef21535de3ba"
 
 
 def git_default(*args):
@@ -122,18 +122,20 @@ def weights(card, origin, override):
     return repo, revision, paths
 
 
-def launch(model, dest):
+def launch(model, dest, cache_dir=None):
     image = "ghcr.io/peonist-ai/halogen-flash-server"
     tag = ":latest"
     env = ["HALOGEN_CHECKPOINT=/models/package", "HALOGEN_LOOM_PRESET=chat"]
     if model == NEMO:
-        tag = HALOGEN_0238_DIGEST
-        env += ["HALOGEN_LOOM_MODE=native", "HALOGEN_CTX=1048576",
-                "HALOGEN_ROPE_YARN=4", "HALOGEN_KV_SLOTS=4",
+        tag = HALOGEN_02311_DIGEST
+        env += ["HALOGEN_LOOM_MODE=native", "HALOGEN_KV_SLOTS=4",
                 "HALOGEN_MAX_TOKENS_DEFAULT=8192", "HALOGEN_MAX_TOKENS_CAP=65536"]
     cmd = ["podman", "run", "--rm", "--device", "/dev/kfd", "--device", "/dev/dri",
            "--group-add", "keep-groups", "--security-opt", "seccomp=unconfined",
            "-p", "127.0.0.1:8731:8731", "-v", f"{dest}:/models/package:ro"]
+    if cache_dir is not None:
+        cmd.extend(["-v", f"{cache_dir}:/cache:rw"])
+        env += ["HALOGEN_CACHE_DIR=/cache", "HALOGEN_CACHE_DISK_GIB=64"]
     for setting in env:
         cmd.extend(["-e", setting])
     return cmd + [image + tag]
@@ -174,6 +176,17 @@ def install(checkout, model, args, interactive=False):
     if dest.is_relative_to(ROOT) or dest.exists() or ":" in str(dest):
         raise ValueError(f"Choose a new location outside the repository: {dest}")
 
+    cache_dir = None
+    if args.cache_dir is not None:
+        execution = card["presets"]["chat"].get("execution", {})
+        if model != NEMO or not execution.get("prefix_cache_capacity"):
+            raise ValueError("--cache-dir requires a cache-enabled NemoChonk package")
+        cache_dir = args.cache_dir.expanduser().resolve()
+        if (cache_dir.exists() or args.cache_dir.expanduser().is_symlink()
+                or cache_dir.is_relative_to(ROOT) or cache_dir.is_relative_to(dest)
+                or dest.is_relative_to(cache_dir) or ":" in str(cache_dir)):
+            raise ValueError("Choose a new private cache directory outside the package and repository")
+
     repo, revision, paths = weights(card, origin, override)
     label = f"{model} ({variant})" if len(variants) > 1 and not override else model
     print(f"{label}: {len(paths)} files from {repo}@{revision}", flush=True)
@@ -201,8 +214,10 @@ def install(checkout, model, args, interactive=False):
                     card["model"]["name"] = f"{name} ({variant})"
             (package / "model.json").write_text(json.dumps(card, indent=2) + "\n")
         runner = package / "run.sh"
-        runner.write_text("#!/bin/sh\nexec " + shlex.join(launch(model, dest)) + "\n")
+        runner.write_text("#!/bin/sh\nexec " + shlex.join(launch(model, dest, cache_dir)) + "\n")
         runner.chmod(0o755)
+        if cache_dir is not None:
+            cache_dir.mkdir(mode=0o700, parents=True)
         package.rename(dest)
     print("Start Halogen:", shlex.quote(str(dest / "run.sh")), flush=True)
     if args.run:
@@ -220,6 +235,8 @@ def main():
     parser.add_argument("model", nargs="?", help="User/Model (default: interactive menu)")
     parser.add_argument("--variant", help="prepared weight variant (e.g. stock, abliterated)")
     parser.add_argument("--weights", help="prepared User/Repo@SHA from the program README")
+    parser.add_argument("--cache-dir", type=Path,
+                        help="NemoChonk: create a private 64 GiB disk cache for conversation state")
     parser.add_argument("--run", action="store_true", help="start Halogen after installation")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as checkout:

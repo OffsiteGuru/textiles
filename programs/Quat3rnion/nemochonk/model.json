@@ -225,7 +225,7 @@
         "context_capacity": 1048576,
         "prefill_capacity": 4096,
         "max_tokens": 128,
-        "prefix_cache_capacity": 0,
+        "prefix_cache_capacity": 2,
         "session_cache_capacity": 0,
         "draft_depth": 7
       }

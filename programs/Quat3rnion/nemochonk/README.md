@@ -32,20 +32,38 @@ The default graph uses:
   272 B/tok V, 136 B/tok indexer = 680 B/tok/layer vs 2,560 B/tok FP32, a
   3.76× compression), fitting all 4 × 1M trunk + MTP carry lanes (`21.4 GiB`
   arena + `2.66 GiB` carry) plus 65.5 GiB weights comfortably in **~79–91 GiB**
-  on a 125 GiB UMA host. All 8 decode/verify score kernels (`dsa*_score*`) and
-  prefill `dsa64_score_m` use dynamic-bound strided loops (`blk_lim =
+  on a 125 GiB UMA host. All 8 decode/verify score kernels (`dsa*_score*`)
+  use dynamic-bound strided loops (`blk_lim =
   min((max_pos >> 2) + 1, 262144)` with `max_pos >= 2048` zero-iteration short-
   circuit), paired with exact 4-pass streaming 8-bit MSB radix top-2048
   selection (`dsa*_select_k`) over up to 1M keys. Linear-attention states and
   attention accumulators remain FP32.
 - **Prefill (4,096-token chunks, multi-span aware)**: Register-B BF16 WMMA
   routed experts (`pp_moe_w1` / `pp_moe_w2`) reading in-place coalesced MXFP4
-  weights with 2-half L2 swizzle, 4,096-token FP16-WMMA sparse attention with
-  Q8_0 dequantizing pack (`dsa2048_wmma_pack_m`), 8-wave shared-K LDS strided
-  Q8_0 sparse indexer (`dsa64_score_m`), FP16 GDP Q/K/V intermediates with
+  weights. A parallel histogram, prefix scan and scatter group routes by
+  expert. Each workgroup reuses decoded weights for up to 128 routes.
+  Both projections load activations only for live routes. The final mix
+  sums the ten contributions in router order. The sparse indexer
+  (`dsa128_score_m`) shares 32 Q8_0 keys across 16 waves for 128 queries.
+  `dsa128_select_k` keeps FP32 scores and uses three radix passes to
+  select the top 2,048 keys. Both prefill paths use 512 score and selection
+  launches per chunk, down from 1,024. The maximum score buffer size
+  increased from 256 to 512 MiB. Prefill also uses
+  4,096-token FP16-WMMA sparse attention with
+  Q8_0 dequantizing pack (`dsa2048_wmma_pack_m`), FP16 GDP Q/K/V intermediates with
   64-row/WG multi-span depthwise conv (`batch_gdp_conv_{q,k,v}_m`), 2-Stage
   FP16-WMMA Chunkwise Parallel WY linear attention (`wy_wmma_stage{1,2}_m`),
   DRAM-fusing prefill kernels, and un-sliced zero-LDS WMMA GEMMs.
+  The 512×3072 and 768×3072 projections use 64×64 tiles through 1,024
+  rows. The 3072×12288 projection uses 128×64 tiles through 2,048 rows.
+  Above these limits, each workgroup computes a 128×128 tile. Pairs of
+  lanes exchange even and odd columns to store eight values at a time.
+  WY stage 2 processes up to 32 tokens per loop. It keeps two ordered
+  16-token state updates to preserve FP32 recurrence and FP16 rounding.
+  Three waves multiply keys by the state and one multiplies queries by it.
+  Normalization runs separately, with one wave per head and four heads
+  per workgroup. Each dual residual pack now uses a 24 MiB secondary
+  buffer instead of 48 MiB.
 - **Hybrid 6-gram + MTP speculative drafting (`draft_depth = 7`, `rows = 4`)**:
   Per-lane 65,536-token rolling ring history buffer in `%carry`
   (`hist_append_multi`, `hist[pos & 65535]`) feeds a 512-thread GPU
@@ -67,8 +85,54 @@ The default graph uses:
   `vpf_pack_meta` / `vpf_pack_tokens` / `vpf_scatter_export`.
 
 It supports up to **4 concurrent requests**, a **1,048,576-token (1M)** context
-per lane, 4,096-token prefill chunks, and up to 128 default output tokens
-(overridable via `HALOGEN_MAX_TOKENS_CAP`). Prefix and session caches are off.
+per lane and 4,096-token prefill chunks. The installer sets a default output
+limit of 8,192 tokens and a cap of 65,536 tokens.
+
+### Cache retention
+
+The `chat` preset keeps **two prefix checkpoints** in memory in addition
+to four live lanes. It does not reserve extra named session entries.
+The engine can reuse a live conversation without a prefix checkpoint.
+Send the complete message history, including the assistant's returned
+`reasoning_content` when present. A changed or incomplete history can
+require prefill again. Two checkpoints cannot cover every branch of four
+busy conversations.
+
+Use the matching `model.json` and `program/llm.loom` together. Older graphs
+used the lane number to locate recurrent state. After a checkpoint restore,
+Loom can assign a different state slot. Do not enable prefix caching on
+those graphs. To disable it on this version, set `prefix_cache_capacity`
+to `0` in the installed card before startup and omit the disk mount.
+
+Allow about 12 GiB of additional memory for two checkpoints. Each saved
+state includes the recurrent state and the drafter's history, even for
+short prompts. Disk caching is **off by default**. To enable it with
+Halogen 0.23.11, use the installer's `--cache-dir` option, or add these
+options to the manual launch command before the image name:
+
+```bash
+-v "$CACHE:/cache:rw" -e HALOGEN_CACHE_DIR=/cache -e HALOGEN_CACHE_DISK_GIB=64
+```
+
+For a manual launch, create `$CACHE` as a private directory (mode `0700`)
+outside the package. Use the same directory on restart. Keep it on trusted
+local storage. Do not share it between users. A 64 GiB budget holds about
+ten 6 GiB checkpoints. Halogen evicts older records. Images are not saved
+to disk. Prompts must exceed 4,096 tokens to create a prefix checkpoint.
+Changing the image, preset or package can select a new cache directory.
+See [Halogen's Loom cache documentation](https://github.com/peonist-ai/halogen-flash-server/blob/main/docs/loom.md#keeping-the-cache-across-restarts).
+
+Check `/cache` for `entries`, `prompt_tokens_saved`, `disk.persisted`,
+`disk.hits` and `disk.restore_failed`. `disk.on` alone does not prove that
+a checkpoint was written. For each reply, check
+`usage.prompt_tokens_details.cached_tokens`. Disk restore can delay other
+requests and can cost more than prefill for a short prompt.
+
+To test on an isolated server with an empty test cache, run
+`python3 tools/test-nemochonk-cache.py --port 18731` from the repository
+root. Restart with the same cache and repeat with `--restore DIGEST`, using
+the response digest printed on the first run. Use `--lanes` instead of
+`--restore` to check four independent conversations.
 
 ## Prepare a local package
 
@@ -134,7 +198,7 @@ python3 variants/pack_wmma.py "$PACKAGE" --verify-only
 Use a host with the AMD GPU available. Allow memory for the 68.6 GiB of
 weights, the image encoder workspace, and the Q8_0 caches. The memory
 measurements below apply only to text inference before the Pixtral change.
-These settings target Halogen 0.23.8 (required for `draft_depth = 7`).
+These settings target Halogen 0.23.11.
 Use package-native mode and the root tokenizer. The package renders Mistral
 v15 tool calls and separates reasoning from the answer. For image input,
 use `image_url` parts with base64 `data:` URLs, not remote URLs. A request
@@ -169,9 +233,9 @@ Halogen 0.23.8 does not forward `reasoning_effort` for Mistral, so the policy
 uses `high`. Its native API accepts only `auto` and `none` for `tool_choice`.
 If you previously installed the token-mode package, update the package files
 and replace the old `run.sh` with the command below. Remove any external
-tokenizer, template, and thinking overrides. Pass `HALOGEN_ROPE_YARN=4` alongside
-`HALOGEN_CTX=1048576` to satisfy Halogen 0.23.8's entrypoint context guard
-(`flash_serve-loom` ignores it and uses the package's native context).
+tokenizer, template, and thinking overrides. Leave `HALOGEN_CTX` and
+`HALOGEN_ROPE_YARN` unset. Halogen 0.23.11 reads the native 1,048,576-token
+context from the Loom preset. Check `slot_ctx` and `slots` in `/health`.
 
 ```bash
 podman run --rm --device /dev/kfd --device /dev/dri --group-add keep-groups \
@@ -179,9 +243,9 @@ podman run --rm --device /dev/kfd --device /dev/dri --group-add keep-groups \
   -v "$PACKAGE:/models/nemochonk:ro" \
   -e HALOGEN_CHECKPOINT=/models/nemochonk \
   -e HALOGEN_LOOM_PRESET=chat -e HALOGEN_LOOM_MODE=native \
-  -e HALOGEN_CTX=1048576 -e HALOGEN_ROPE_YARN=4 -e HALOGEN_KV_SLOTS=4 \
+  -e HALOGEN_KV_SLOTS=4 \
   -e HALOGEN_MAX_TOKENS_DEFAULT=8192 -e HALOGEN_MAX_TOKENS_CAP=65536 \
-  ghcr.io/peonist-ai/halogen-flash-server:0.23.8
+  ghcr.io/peonist-ai/halogen-flash-server:0.23.11
 ```
 
 Check that `/health` reports native mode and `mistral_v15` in `loom`.
@@ -197,6 +261,26 @@ curl -fsS http://127.0.0.1:8731/v1/chat/completions \
 ```
 
 ## Evidence
+
+### Native chat: routed MoE prefill
+
+On Halogen 0.23.11 (stock, gfx1151, four 1M lanes, draft depth 7), one
+client sent five uncached greedy requests per prompt length. The table
+shows median client rates in tokens/s. Prefill includes time to first
+text. Decode counts subsequent tokens through the finish event.
+
+| Prompt tokens | Prefill before (`e5d62ae`) | Prefill after | Decode before | Decode after |
+| ---: | ---: | ---: | ---: | ---: |
+| 8,192 | 2,523 | 2,550 | 77.42 | 77.57 |
+| 16,384 | 2,545 | 2,570 | 82.77 | 83.04 |
+| 32,768 | 2,543 | 2,568 | 93.22 | 93.32 |
+
+All 15 retrieval answers matched the requested keys. The response hashes
+matched the baseline for those requests and four code and math requests.
+Run `python3 tools/test-prefill-moe.py --help` from the repository root
+for the isolated layer comparison.
+
+### Earlier token-mode measurements
 
 These measurements use the previous token-mode setup, not the native chat policy.
 Halogen 0.23.8, Radeon 8060S (gfx1151, 125 GiB UMA), greedy (`temperature = 0`)
