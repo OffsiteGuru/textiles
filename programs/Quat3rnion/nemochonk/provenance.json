@@ -143,5 +143,5 @@
     }
   ],
   "loom_version": "0.3.0",
-  "tested_with": "halogen-flash-server 0.23.10 (stock, native Mistral v15, four 517751-token digit retrieval checks, structured tools, Responses API, Pixtral RGB, 4x1M context, draft_depth=7, gfx1151); 0.23.8 (abliterated, before the digit fix)"
+  "tested_with": "halogen-flash-server 0.23.11 (stock, native chat, four concurrent conversations, prefix retention and disk restore across restart, 4x1M context, draft_depth=7, gfx1151); 0.23.8 (stock, native chat, 128-query DSA, adaptive dense tiles and paired WY updates, 8192/16384/32768-token retrieval and greedy response parity, 4x1M context, draft_depth=7, gfx1151); 0.23.11 (stock, native chat, routed MoE, 8192/16384/32768-token retrieval and greedy response parity, 4x1M context, draft_depth=7, gfx1151); 0.23.10 (stock, native Mistral v15, four 517751-token digit retrieval checks, structured tools, Responses API, Pixtral RGB, 4x1M context, draft_depth=7, gfx1151); 0.23.8 (abliterated, before the digit fix)"
 }

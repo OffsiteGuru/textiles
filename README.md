@@ -51,6 +51,14 @@ NemoChonk requires 31 text files with in-place coalesced expert weights and
 Use `--variant abliterated` for the public abliterated package. You can also
 [convert the source checkpoint](programs/Quat3rnion/nemochonk/README.md#prepare-a-local-package).
 
+NemoChonk keeps two prompt prefixes in memory by default. To keep text
+checkpoints across restarts, add `--cache-dir "$HOME/.cache/nemochonk"`
+to the install command. Specify a **new** directory outside the checkout
+and the model package. The installer creates it with mode `0700` and sets
+a 64 GiB disk budget. The cache can contain sensitive conversation data.
+See [cache retention](programs/Quat3rnion/nemochonk/README.md#cache-retention)
+for memory requirements, limits and verification.
+
 ## Run a prepared program manually
 
 A program folder is a Loom package: a `model.json` and the files it names.

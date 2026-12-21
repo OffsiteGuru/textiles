@@ -117,6 +117,30 @@ chmod +x podman
 grep -F '127.0.0.1:8731:8731' invoked
 grep -F 'User/New' updated/User/Model/model.json
 
+# A NemoChonk install never persists prompts unless the operator asks for it.
+mkdir -p repo/programs/Quat3rnion
+cp -R repo/programs/User/Model repo/programs/Quat3rnion/nemochonk
+sed -i 's|User/Model|Quat3rnion/nemochonk|;s|"variant":"native"|"execution":{"prefix_cache_capacity":2},"variant":"native"|' \
+    repo/programs/Quat3rnion/nemochonk/model.json
+git -C repo add programs
+git -C repo -c user.name=test -c user.email=test@example.org commit -qm 'cache fixture'
+"${cli[@]}" Quat3rnion/nemochonk --dest ram --run
+grep -F 'HALOGEN_KV_SLOTS=4' invoked
+grep -F 'sha256:51ed7f47a4fa630d5f6ac5b196d3ea1a3c19a198ea8616fa06e2ef21535de3ba' invoked
+if grep -Eq 'HALOGEN_(CACHE|ROPE_YARN|CTX)' invoked; then exit 1; fi
+cache="$tmp/private cache"
+"${cli[@]}" Quat3rnion/nemochonk --dest disk --cache-dir "$cache" --run
+[[ $(stat -c %a "$cache") == 700 ]]
+grep -F -- "-v $cache:/cache:rw" invoked
+grep -F 'HALOGEN_CACHE_DIR=/cache' invoked
+grep -F 'HALOGEN_CACHE_DISK_GIB=64' invoked
+for path in "$cache" "$tmp/bad:volume" "$tmp/no/Quat3rnion/nemochonk/cache"; do
+    if "${cli[@]}" Quat3rnion/nemochonk --dest no --cache-dir "$path"; then exit 1; fi
+done
+test ! -e no/Quat3rnion/nemochonk
+if "${cli[@]}" User/Model --dest no --cache-dir "$tmp/other"; then exit 1; fi
+test ! -e "$tmp/other"
+
 # Image weights must be requested from the same prepared revision as the text model.
 python3 - "$script" <<'PY'
 import sys

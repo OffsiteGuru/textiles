@@ -11,7 +11,7 @@ from loom.model import ModelCard
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MEASURED = "3866048a8de858cc505318aea468152959c060deb7f86d6901eccd3befb4e6ec"
+MEASURED = "aacad57326dd6a033b7c283f064ddbabe048a939fd5228227f7515e6aa086e5f"
 
 
 class PackageTests(unittest.TestCase):
@@ -29,8 +29,11 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(exec_cfg["context_capacity"], 1048576)
             self.assertEqual(exec_cfg["prefill_capacity"], 4096)
             self.assertEqual(exec_cfg["draft_depth"], 7)
+            self.assertEqual(exec_cfg["prefix_cache_capacity"], 2)
+            self.assertEqual(exec_cfg["session_cache_capacity"], 0)
             weights = [p for p in selection.files if p.startswith("parameter/")]
-            self.assertEqual(len(weights), 31)
+            self.assertEqual(weights.count("parameter/vision.safetensors"), 1)
+            self.assertEqual(len(weights), 32)  # 31 text shards and Pixtral
             self.assertNotIn("parameter/ppw2.safetensors", weights)
             for p in selection.files:
                 if p not in weights:
