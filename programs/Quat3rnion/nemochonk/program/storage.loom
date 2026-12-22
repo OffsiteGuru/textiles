@@ -1,5 +1,5 @@
 // KV geometry: 8 target DSA planes (alloc 1) + 1 draft MTP DSA plane (alloc 9) of pool x 680 bytes (21,760 B/page).
-// Recurrent slots: 40042496 bytes each (O(1) GDP state); MTP carry slots: 331776 bytes each (hidden + shortlist + 64K ring).
+// Recurrent slots: 40042496 bytes each (O(1) GDP state); MTP carry slots: 332032 bytes each (hidden + shortlist + 64K ring + last_propose_pos).
 
 func.def @allocation(%records: buffer, %slot: index, %bytes: i64, %clear: i64) {
   %origin = index.constant 0 : offset
@@ -71,7 +71,7 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   }
   // Final normalized hidden rows (the drafter's catch-up input) live in the residual allocation.
   %hidden_row = scalar.constant 12288 : i64
-  %carry_stride = scalar.constant 331776 : i64
+  %carry_stride = scalar.constant 332032 : i64
   %residual_bytes = scalar.muli %maximum, %hidden_row : i64
   %span_floor = scalar.muli %span_capacity, %c4_i64 : i64
   %ctx_one = scalar.constant 57344 : i64
