@@ -2751,12 +2751,10 @@ func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_pla
       view.store %known, %published[%i, 1] : i32, view<[%length]x21xi32>
       view.store %outputs, %published[%i, 2] : i32, view<[%length]x21xi32>
       view.store %verification, %published[%i, 3] : i32, view<[%length]x21xi32>
-      scf.if %speculative {
-        %source = view.load %requests[%ir, 2] : view<[%plan_extent]x9xi32> -> i32
-        %advance = scalar.muli %consumed, %step : i32
-        %next_source = scalar.addi %source, %advance : i32
-        view.store %next_source, %published[%i, 4] : i32, view<[%length]x21xi32>
-      }
+      %source = view.load %requests[%ir, 2] : view<[%plan_extent]x9xi32> -> i32
+      %advance = scalar.muli %consumed, %step : i32
+      %next_source = scalar.addi %source, %advance : i32
+      view.store %next_source, %published[%i, 4] : i32, view<[%length]x21xi32>
       %bounded_outputs = scalar.assume %outputs [range(%outputs, 0, 8)] : i32
       %output_extent = index.cast %bounded_outputs : i32 to index
       %c2 = index.constant 2 : index

@@ -13653,15 +13653,11 @@ kernel.def export("pp_linear_3072x768_2048") @pp_linear_3072x768_2048() {
   %len = view.load %meta[4] : view<6xi32> -> i32
   %wg_id = kernel.workgroup.id<x> : index
   %sw = index.constant 8 : index
-  %ntm16 = index.constant 16 : index
-  %half_wgs = index.constant 768 : index
-  %m_half = index.div %wg_id, %half_wgs : index
-  %in_half = index.rem %wg_id, %half_wgs : index
-  %grp_size = index.mul %sw, %ntm16 : index
-  %grp = index.div %in_half, %grp_size : index
-  %in_grp = index.rem %in_half, %grp_size : index
-  %mt_in = index.div %in_grp, %sw : index
-  %mt = index.madd %m_half, %ntm16, %mt_in : index
+  %ntm32 = index.constant 32 : index
+  %grp_size = index.mul %sw, %ntm32 : index
+  %grp = index.div %wg_id, %grp_size : index
+  %in_grp = index.rem %wg_id, %grp_size : index
+  %mt = index.div %in_grp, %sw : index
   %nt_in = index.rem %in_grp, %sw : index
   %nt = index.madd %grp, %sw, %nt_in : index
   %bm = index.constant 128 : index
@@ -15959,15 +15955,11 @@ kernel.def export("pp_linear_9216x3072_2048") @pp_linear_9216x3072_2048() {
   %len = view.load %meta[4] : view<6xi32> -> i32
   %wg_id = kernel.workgroup.id<x> : index
   %sw = index.constant 8 : index
-  %ntm16 = index.constant 16 : index
-  %half_wgs = index.constant 2304 : index
-  %m_half = index.div %wg_id, %half_wgs : index
-  %in_half = index.rem %wg_id, %half_wgs : index
-  %grp_size = index.mul %sw, %ntm16 : index
-  %grp = index.div %in_half, %grp_size : index
-  %in_grp = index.rem %in_half, %grp_size : index
-  %mt_in = index.div %in_grp, %sw : index
-  %mt = index.madd %m_half, %ntm16, %mt_in : index
+  %ntm32 = index.constant 32 : index
+  %grp_size = index.mul %sw, %ntm32 : index
+  %grp = index.div %wg_id, %grp_size : index
+  %in_grp = index.rem %wg_id, %grp_size : index
+  %mt = index.div %in_grp, %sw : index
   %nt_in = index.rem %in_grp, %sw : index
   %nt = index.madd %grp, %sw, %nt_in : index
   %bm = index.constant 128 : index
@@ -16393,15 +16385,11 @@ kernel.def export("pp_linear_4608x3072_2048") @pp_linear_4608x3072_2048() {
   %len = view.load %meta[4] : view<6xi32> -> i32
   %wg_id = kernel.workgroup.id<x> : index
   %sw = index.constant 8 : index
-  %ntm16 = index.constant 16 : index
-  %half_wgs = index.constant 1152 : index
-  %m_half = index.div %wg_id, %half_wgs : index
-  %in_half = index.rem %wg_id, %half_wgs : index
-  %grp_size = index.mul %sw, %ntm16 : index
-  %grp = index.div %in_half, %grp_size : index
-  %in_grp = index.rem %in_half, %grp_size : index
-  %mt_in = index.div %in_grp, %sw : index
-  %mt = index.madd %m_half, %ntm16, %mt_in : index
+  %ntm32 = index.constant 32 : index
+  %grp_size = index.mul %sw, %ntm32 : index
+  %grp = index.div %wg_id, %grp_size : index
+  %in_grp = index.rem %wg_id, %grp_size : index
+  %mt = index.div %in_grp, %sw : index
   %nt_in = index.rem %in_grp, %sw : index
   %nt = index.madd %grp, %sw, %nt_in : index
   %bm = index.constant 128 : index
@@ -16827,15 +16815,11 @@ kernel.def export("pp_linear_3072x3072_2048") @pp_linear_3072x3072_2048() {
   %len = view.load %meta[4] : view<6xi32> -> i32
   %wg_id = kernel.workgroup.id<x> : index
   %sw = index.constant 8 : index
-  %ntm16 = index.constant 16 : index
-  %half_wgs = index.constant 768 : index
-  %m_half = index.div %wg_id, %half_wgs : index
-  %in_half = index.rem %wg_id, %half_wgs : index
-  %grp_size = index.mul %sw, %ntm16 : index
-  %grp = index.div %in_half, %grp_size : index
-  %in_grp = index.rem %in_half, %grp_size : index
-  %mt_in = index.div %in_grp, %sw : index
-  %mt = index.madd %m_half, %ntm16, %mt_in : index
+  %ntm32 = index.constant 32 : index
+  %grp_size = index.mul %sw, %ntm32 : index
+  %grp = index.div %wg_id, %grp_size : index
+  %in_grp = index.rem %wg_id, %grp_size : index
+  %mt = index.div %in_grp, %sw : index
   %nt_in = index.rem %in_grp, %sw : index
   %nt = index.madd %grp, %sw, %nt_in : index
   %bm = index.constant 128 : index
@@ -17261,15 +17245,11 @@ kernel.def export("pp_linear_1536x3072_2048") @pp_linear_1536x3072_2048() {
   %len = view.load %meta[4] : view<6xi32> -> i32
   %wg_id = kernel.workgroup.id<x> : index
   %sw = index.constant 8 : index
-  %ntm16 = index.constant 16 : index
-  %half_wgs = index.constant 384 : index
-  %m_half = index.div %wg_id, %half_wgs : index
-  %in_half = index.rem %wg_id, %half_wgs : index
-  %grp_size = index.mul %sw, %ntm16 : index
-  %grp = index.div %in_half, %grp_size : index
-  %in_grp = index.rem %in_half, %grp_size : index
-  %mt_in = index.div %in_grp, %sw : index
-  %mt = index.madd %m_half, %ntm16, %mt_in : index
+  %ntm32 = index.constant 32 : index
+  %grp_size = index.mul %sw, %ntm32 : index
+  %grp = index.div %wg_id, %grp_size : index
+  %in_grp = index.rem %wg_id, %grp_size : index
+  %mt = index.div %in_grp, %sw : index
   %nt_in = index.rem %in_grp, %sw : index
   %nt = index.madd %grp, %sw, %nt_in : index
   %bm = index.constant 128 : index
@@ -17695,15 +17675,11 @@ kernel.def export("pp_linear_3072x1536_2048") @pp_linear_3072x1536_2048() {
   %len = view.load %meta[4] : view<6xi32> -> i32
   %wg_id = kernel.workgroup.id<x> : index
   %sw = index.constant 8 : index
-  %ntm16 = index.constant 16 : index
-  %half_wgs = index.constant 768 : index
-  %m_half = index.div %wg_id, %half_wgs : index
-  %in_half = index.rem %wg_id, %half_wgs : index
-  %grp_size = index.mul %sw, %ntm16 : index
-  %grp = index.div %in_half, %grp_size : index
-  %in_grp = index.rem %in_half, %grp_size : index
-  %mt_in = index.div %in_grp, %sw : index
-  %mt = index.madd %m_half, %ntm16, %mt_in : index
+  %ntm32 = index.constant 32 : index
+  %grp_size = index.mul %sw, %ntm32 : index
+  %grp = index.div %wg_id, %grp_size : index
+  %in_grp = index.rem %wg_id, %grp_size : index
+  %mt = index.div %in_grp, %sw : index
   %nt_in = index.rem %in_grp, %sw : index
   %nt = index.madd %grp, %sw, %nt_in : index
   %bm = index.constant 128 : index
@@ -18065,15 +18041,11 @@ kernel.def export("pp_linear_4096x3072_2048") @pp_linear_4096x3072_2048() {
   %len = view.load %meta[4] : view<6xi32> -> i32
   %wg_id = kernel.workgroup.id<x> : index
   %sw = index.constant 8 : index
-  %ntm16 = index.constant 16 : index
-  %half_wgs = index.constant 1024 : index
-  %m_half = index.div %wg_id, %half_wgs : index
-  %in_half = index.rem %wg_id, %half_wgs : index
-  %grp_size = index.mul %sw, %ntm16 : index
-  %grp = index.div %in_half, %grp_size : index
-  %in_grp = index.rem %in_half, %grp_size : index
-  %mt_in = index.div %in_grp, %sw : index
-  %mt = index.madd %m_half, %ntm16, %mt_in : index
+  %ntm32 = index.constant 32 : index
+  %grp_size = index.mul %sw, %ntm32 : index
+  %grp = index.div %wg_id, %grp_size : index
+  %in_grp = index.rem %wg_id, %grp_size : index
+  %mt = index.div %in_grp, %sw : index
   %nt_in = index.rem %in_grp, %sw : index
   %nt = index.madd %grp, %sw, %nt_in : index
   %bm = index.constant 128 : index
@@ -18499,15 +18471,11 @@ kernel.def export("pp_linear_4096x3072_2048_act_pack") @pp_linear_4096x3072_2048
   %len = view.load %meta[4] : view<6xi32> -> i32
   %wg_id = kernel.workgroup.id<x> : index
   %sw = index.constant 8 : index
-  %ntm16 = index.constant 16 : index
-  %half_wgs = index.constant 1024 : index
-  %m_half = index.div %wg_id, %half_wgs : index
-  %in_half = index.rem %wg_id, %half_wgs : index
-  %grp_size = index.mul %sw, %ntm16 : index
-  %grp = index.div %in_half, %grp_size : index
-  %in_grp = index.rem %in_half, %grp_size : index
-  %mt_in = index.div %in_grp, %sw : index
-  %mt = index.madd %m_half, %ntm16, %mt_in : index
+  %ntm32 = index.constant 32 : index
+  %grp_size = index.mul %sw, %ntm32 : index
+  %grp = index.div %wg_id, %grp_size : index
+  %in_grp = index.rem %wg_id, %grp_size : index
+  %mt = index.div %in_grp, %sw : index
   %nt_in = index.rem %in_grp, %sw : index
   %nt = index.madd %grp, %sw, %nt_in : index
   %bm = index.constant 128 : index
@@ -19384,15 +19352,11 @@ kernel.def export("pp_linear_3072x4096_2048") @pp_linear_3072x4096_2048() {
   %len = view.load %meta[4] : view<6xi32> -> i32
   %wg_id = kernel.workgroup.id<x> : index
   %sw = index.constant 8 : index
-  %ntm16 = index.constant 16 : index
-  %half_wgs = index.constant 768 : index
-  %m_half = index.div %wg_id, %half_wgs : index
-  %in_half = index.rem %wg_id, %half_wgs : index
-  %grp_size = index.mul %sw, %ntm16 : index
-  %grp = index.div %in_half, %grp_size : index
-  %in_grp = index.rem %in_half, %grp_size : index
-  %mt_in = index.div %in_grp, %sw : index
-  %mt = index.madd %m_half, %ntm16, %mt_in : index
+  %ntm32 = index.constant 32 : index
+  %grp_size = index.mul %sw, %ntm32 : index
+  %grp = index.div %wg_id, %grp_size : index
+  %in_grp = index.rem %wg_id, %grp_size : index
+  %mt = index.div %in_grp, %sw : index
   %nt_in = index.rem %in_grp, %sw : index
   %nt = index.madd %grp, %sw, %nt_in : index
   %bm = index.constant 128 : index
@@ -20110,9 +20074,9 @@ kernel.def export("pp_linear_3072x12288_2048") @pp_linear_3072x12288_2048() {
       }
     }
   } else {
-    %sw = index.constant 1 : index
-    %rows = index.constant 16 : index
-    %span = index.constant 384 : index
+    %sw = index.constant 2 : index
+    %rows = index.constant 32 : index
+    %span = index.constant 768 : index
     %section = index.div %id, %span : index
     %local = index.rem %id, %span : index
     %group = index.div %local, %sw : index
@@ -20571,8 +20535,8 @@ kernel.def export("pp_linear_768x3072_2048_bf16") @pp_linear_768x3072_2048_bf16(
     }
   } else {
     %sw = index.constant 2 : index
-    %rows = index.constant 8 : index
-    %span = index.constant 48 : index
+    %rows = index.constant 32 : index
+    %span = index.constant 192 : index
     %section = index.div %id, %span : index
     %local = index.rem %id, %span : index
     %group = index.div %local, %sw : index
@@ -21476,15 +21440,11 @@ kernel.def export("pp_linear_12288x3072_2048_act_pack") @pp_linear_12288x3072_20
   %len = view.load %meta[4] : view<6xi32> -> i32
   %wg_id = kernel.workgroup.id<x> : index
   %sw = index.constant 8 : index
-  %ntm16 = index.constant 16 : index
-  %half_wgs = index.constant 3072 : index
-  %m_half = index.div %wg_id, %half_wgs : index
-  %in_half = index.rem %wg_id, %half_wgs : index
-  %grp_size = index.mul %sw, %ntm16 : index
-  %grp = index.div %in_half, %grp_size : index
-  %in_grp = index.rem %in_half, %grp_size : index
-  %mt_in = index.div %in_grp, %sw : index
-  %mt = index.madd %m_half, %ntm16, %mt_in : index
+  %ntm32 = index.constant 32 : index
+  %grp_size = index.mul %sw, %ntm32 : index
+  %grp = index.div %wg_id, %grp_size : index
+  %in_grp = index.rem %wg_id, %grp_size : index
+  %mt = index.div %in_grp, %sw : index
   %nt_in = index.rem %in_grp, %sw : index
   %nt = index.madd %grp, %sw, %nt_in : index
   %bm = index.constant 128 : index
@@ -95453,6 +95413,8 @@ kernel.def export("vpf_pack_meta") @vpf_pack_meta() {
   %z32 = scalar.constant 0 : i32
   %c1_32 = scalar.constant 1 : i32
   %c4_32 = scalar.constant 4 : i32
+  %cap32 = scalar.constant 1024 : i32
+  %clr_sel = scalar.constant -2 : i32
   scf.for %h = [%i0 to %i4 step %i1] {
     %v = view.load %hi[%h] : view<4xi32> -> i32
     view.store %v, %ho[%h] : i32, view<4xi32>
@@ -95461,6 +95423,16 @@ kernel.def export("vpf_pack_meta") @vpf_pack_meta() {
   %sc32 = scalar.minsi %sc_raw, %c4_32 : i32
   %scb = scalar.assume %sc32 [range(%sc32, 0, 4)] : i32
   %sc = index.cast %scb : i32 to index
+  // Pre-scan for any speculative span (bit 2) so solo prefill stays uncapped at 4096
+  %false_s = scalar.constant false : i1
+  %any_spec = scf.for %s0 = [%i0 to %sc step %i1](%acc_sp = %false_s : i1) -> (i1) {
+    %s0b = index.assume %s0 [range(%s0, 0, 3)] : index
+    %fl0 = view.load %ri[%s0b, 6] : view<4x9xi32> -> i32
+    %sb0 = scalar.andi %fl0, %c4_32 : i32
+    %isp0 = scalar.cmpi ne, %sb0, %z32 : i32
+    %nacc = scalar.ori %acc_sp, %isp0 : i1
+    scf.yield %nacc : i1
+  }
   %tot_end = scf.for %s = [%i0 to %sc step %i1](%cur_new = %z32 : i32) -> (i32) {
     %sb = index.assume %s [range(%s, 0, 3)] : index
     scf.for %f = [%i0 to %i9 step %i1] {
@@ -95473,9 +95445,17 @@ kernel.def export("vpf_pack_meta") @vpf_pack_meta() {
     %is_spec = scalar.cmpi ne, %spec_b, %z32 : i32
     %gt1 = scalar.cmpi sgt, %len, %c1_32 : i32
     %clamp = scalar.andi %is_spec, %gt1 : i1
-    %nlen = scf.select %clamp, %c1_32, %len : i32
+    %not_spec = scalar.cmpi eq, %spec_b, %z32 : i32
+    %gt_cap = scalar.cmpi sgt, %len, %cap32 : i32
+    %c_ns0 = scalar.andi %any_spec, %not_spec : i1
+    %clamp_ns = scalar.andi %c_ns0, %gt_cap : i1
+    %nlen0 = scf.select %clamp, %c1_32, %len : i32
+    %nlen = scf.select %clamp_ns, %cap32, %nlen0 : i32
+    %fl_nosel = scalar.andi %flags, %clr_sel : i32
+    %nflags = scf.select %clamp_ns, %fl_nosel, %flags : i32
     view.store %nlen, %ro[%sb, 0] : i32, view<4x9xi32>
     view.store %cur_new, %ro[%sb, 4] : i32, view<4x9xi32>
+    view.store %nflags, %ro[%sb, 6] : i32, view<4x9xi32>
     %nxt = scalar.addi %cur_new, %nlen : i32
     scf.yield %nxt : i32
   }
