@@ -65,6 +65,35 @@ if type != "object" then "provenance.json must be a JSON object" else
   (if (.tested_with | str) | not then "tested_with is required" else empty end)
 ] | unique | .[] end'
 
+# Loom starts with `rows` (default 4) and, without max_sessions, may add rows past what the kernels serve.
+# A program must also serve more than one conversation at a time.
+session_filter='
+def count: type == "number" and . == floor and . >= 1;
+if type != "object" or (.presets | type) != "object" or (.presets | length) == 0
+  then "presets must hold at least one preset"
+else
+  (.services // {}) as $services
+  | .presets | to_entries[]
+  | "preset \"\(.key)\"" as $name
+  | if (.value | type) != "object" then "\($name) must be a JSON object"
+    elif (.value.service | type) == "string" and (($services[.value.service].kind // "text") != "text") then empty
+    elif (.value.execution // {} | type) != "object" then "\($name): execution must be a JSON object"
+    else
+      (.value.execution // {})
+      | (if .max_sessions == null
+           then "\($name) must set execution.max_sessions to the most rows the kernels serve"
+         elif (.max_sessions | count) | not
+           then "\($name): execution.max_sessions must be a whole number"
+         elif .max_sessions < 2
+           then "\($name): execution.max_sessions must be 2 or more"
+         else empty end),
+        (if .rows == null then empty
+         elif (.rows | count) | not then "\($name): execution.rows must be a whole number"
+         elif .rows < 2 then "\($name): execution.rows must be 2 or more"
+         else empty end)
+    end
+end'
+
 # 4. Each program folder.
 programs=0
 while IFS= read -r -d '' dir; do
@@ -84,6 +113,9 @@ while IFS= read -r -d '' dir; do
   else
     card_id=$(jq -r 'if type == "object" and (.model | type) == "object" then (.model.id // "") else "" end' "$card")
     [ "$card_id" = "$id" ] || fail "$card" "model.id must be \"$id\" (found \"$card_id\")"
+    while IFS= read -r msg; do
+      [ -n "$msg" ] && fail "$card" "$msg"
+    done < <(jq -r "$session_filter" "$card" 2>/dev/null || echo "presets or services are malformed")
   fi
 
   prov="$dir/provenance.json"

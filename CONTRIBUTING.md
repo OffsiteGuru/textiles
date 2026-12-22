@@ -82,6 +82,10 @@ Every program folder carries one. The checks read it.
 5. **Do not use the halogen name for your program.** "Runs on halogen" is
    fine; a program called "halogen-something" is not. See halogen's
    trademark policy.
+6. **Limit the sessions.** Every text preset in `model.json` sets
+   `execution.max_sessions` to the most rows its kernels serve. It must be 2 or
+   more, and so must `rows`. Without a limit, Loom can add rows until the
+   program fails.
 
 ## Before you open the pull request
 
