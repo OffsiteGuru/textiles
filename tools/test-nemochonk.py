@@ -22,6 +22,8 @@ config = json.loads((package / "llm_config.json").read_text())
 chat = config["chat"]
 assert chat["call_format"] == "mistral_v15" and chat["call_marker"] == "[TOOL_CALLS]"
 assert chat["thinking"] == "always"
+assert tokenizer.encode(chat["think_end"]).ids == [tokenizer.token_to_id(chat["think_close"])]
+assert config["eos_id"] == tokenizer.token_to_id(chat["terminal"])
 assert chat["reasoning_effort_default"] == "high"
 for effort in ("low", "high", "max"):
     assert effort in chat["reasoning_efforts"]
@@ -29,6 +31,7 @@ for effort in ("low", "high", "max"):
     assert chat["reasoning_instructions"][effort] == f"[MODEL_SETTINGS]{settings}[/MODEL_SETTINGS]"
 
 card = json.loads((package / "model.json").read_text())
+assert card["presets"]["chat"]["execution"]["max_sessions"] == 4
 assert card["services"]["chat"]["components"]["image"]["version"] == 1
 assert config["vision"]["family"] == "pixtral"
 for marker, token_id in config["vision"]["markers"].items():
