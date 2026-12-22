@@ -12,3 +12,4 @@
 - [ ] No weights are committed; weights are pinned by repository and revision.
 - [ ] `bash tools/check.sh` passes.
 - [ ] The program opens in halogen as `HALOGEN_CHECKPOINT` (version in `tested_with`).
+- [ ] I ran the [program guide's tests](https://github.com/peonist-ai/textiles/blob/main/docs/program-guide.md#test-it-on-halogen), or said above which ones I skipped.

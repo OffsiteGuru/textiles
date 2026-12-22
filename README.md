@@ -84,6 +84,8 @@ programs/<author>/<program>/   one Loom package per folder
   model.json                   the package card
   program/*.loom               the program source
   provenance.json              authors, license, sources, weights
+template/                      starting files for a new program
+docs/program-guide.md          how to set up and test a program
 tools/check.sh                 the checks every pull request runs
 tools/install.py               interactive installer and Halogen launcher
 ```
@@ -94,7 +96,9 @@ own license.
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md). In short: open a pull request that
+Start with the [program guide](docs/program-guide.md): how to set up a package
+so that it works on halogen, how to test it, and a [template](template) to copy.
+Then read [CONTRIBUTING.md](CONTRIBUTING.md). In short: open a pull request that
 adds one program folder with its `provenance.json` and pass the checks.
 
 ## License

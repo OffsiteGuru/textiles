@@ -31,4 +31,6 @@ Read CONTRIBUTING.md before changing anything under `programs/`.
 
 Mount the folder as `HALOGEN_CHECKPOINT` in the halogen image (see the
 README). The server prints `serving the Loom program` when it opens it.
+Follow docs/program-guide.md for setup, and run its tests on halogen. Do not
+report a test you did not run.
 Record the image version you tested in `provenance.json` `tested_with`.

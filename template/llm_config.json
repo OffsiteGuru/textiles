@@ -1,0 +1,9 @@
+{
+  "eos_id": 0,
+  "extra_eos_ids": [],
+  "vocab": 0,
+  "chat": {
+    "call_format": "none",
+    "thinking": "never"
+  }
+}

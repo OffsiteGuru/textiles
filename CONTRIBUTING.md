@@ -13,6 +13,9 @@ write, get its OK before you submit.
 
 ## What a submission holds
 
+New to this? The [program guide](docs/program-guide.md) covers setup, common
+failures and testing, and [`template/`](template) has files to copy.
+
 One pull request adds or updates one program folder:
 
 ```
@@ -87,7 +90,8 @@ bash tools/check.sh
 ```
 
 It must pass. It needs `bash` and `jq`. The same check runs on every pull
-request.
+request. It reads the files only and does not run the program, so also run the
+[tests on halogen](docs/program-guide.md#test-it-on-halogen).
 
 ## Review
 
