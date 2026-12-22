@@ -67,13 +67,16 @@ func.decl @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, %pool:
 // Control state layout: [0, 8) singleton stage and current epoch flag, [8, 88) two transfer records,
 // [88, 128) layout recipe, [128, 640) stage per packing shape, then a 32-byte
 // sampling record per resident row.
-func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %draft_depth: i32, %shapes: buffer, %shape_count: i64, %weights: buffer, %options: buffer) -> (i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer) {
+func.def public @prepare(%prefill: i64, %context: i64, %pool_in: i64, %rows: i64, %pins: i64, %draft_depth: i32, %shapes: buffer, %shape_count: i64, %weights: buffer, %options: buffer) -> (i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer) {
   %c0_source = scalar.constant 0 : i32
   %origin = index.constant 0 : offset
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c0_i32 = scalar.constant 0 : i32
   %c0_i64 = scalar.constant 0 : i64
+  %block = scalar.constant 32 : i64
+  %pool_blocks = scalar.divui %pool_in, %block : i64
+  %pool = scalar.muli %pool_blocks, %block : i64
   %c64_i64 = scalar.constant 128 : i64
   %c4096_i64 = scalar.constant 1048576 : i64
   %pooled = scalar.cmpi ne, %pool, %c0_i64 : i64
