@@ -18,8 +18,10 @@ import numpy as np
 LLM = Path(__file__).parents[1] / "programs/Quat3rnion/nemochonk/program/llm.loom"
 VOCAB = 262144
 KERNELS = ("nemo_row_maxima", "nemo_select", "nemo_verify_rows", "nemo_verify_rows_c8",
-           "nemo_seam_row", "map_tokens_c8", "g_spec_accept", "g_spec_accept_c8")
+           "nemo_seam_row", "map_tokens_c8", "g_spec_accept", "g_spec_accept_c8", "mtp_short_pick_1",
+           "mtp_short_pick_2", "mtp_short_pick_4")
 SELECT, SPEC = 1, 4
+PREFIX, BANDS = 32768, 14336  # The drafter scores the first ids, then one id from each 16-id band.
 
 
 def loom_test():
@@ -83,7 +85,9 @@ def base_logits(rows):
 
 def host(body):
     """Rewrite each kernel as a function that loops over its workgroups with one lane."""
-    body = body.replace("%lanes = index.constant 256 : index", "%lanes = index.constant 1 : index")
+    body = re.sub(r"%lanes = index\.constant (256|512) : index", "%lanes = index.constant 1 : index", body)
+    # One lane's sum is its own value, which x + x is not.
+    body = body.replace("kernel.workgroup.reduce<addf>", "kernel.workgroup.reduce<maxnumf>")
     body = re.sub(r"kernel\.workgroup\.reduce<(\w+)> (%\w+)", r"scalar.\1 \2, \2", body)
     body = re.sub(r"^ *kernel\.barrier.*\n", "", body, flags=re.M)
     body = body.replace("kernel.workitem.id<x> : index", "index.constant 0 : index")
@@ -92,7 +96,8 @@ def host(body):
     def function(match):
         name, args, text = match.groups()
         names, types = (", ".join(re.findall(p, args)) for p in (r"%\w+", r": (\w+)"))
-        groups = {"nemo_row_maxima": ("2048", "%rows_arg"), "nemo_select": ("%rows_arg", "1")}.get(name, ("1", "1"))
+        groups = {"nemo_row_maxima": ("2048", "%rows_arg"), "nemo_select": ("%rows_arg", "1"), "mtp_short_pick_2": ("1", "2"),
+                  "mtp_short_pick_4": ("1", "4")}.get(name, ("1", "1"))
         for axis in "xy":
             text = text.replace(f"kernel.workgroup.id<{axis}> : index", f"index.add %group_{axis}, %group_0 : index")
         bounds = "".join(f"  %end_{axis} = index.constant {n} : index\n" for axis, n in zip("xy", groups) if n.isdigit())
@@ -175,6 +180,10 @@ class Module:
         body = "\n".join(re.findall(r"^func\.def inline @(?:nemo|packet)_.*?^}$", src, re.M | re.S))
         for name in KERNELS:
             body += "\n" + re.search(rf'^kernel\.def export\("{name}"\).*?^}}$', src, re.M | re.S)[0]
+        # The shortlist's context bands sit deep in the drafter's state. Move them to the front of a small buffer.
+        body, strides = re.subn(r"%cstride = index\.constant \d+", f"%cstride = index.constant {4 * BANDS}", body)
+        body, offsets = re.subn(r"%coff = index\.constant \d+", "%coff = index.constant 0", body)
+        assert strides == offsets == 1
         self.body = body if self.gpu else host(body)
 
     def case(self, name, buffers, launches, want):
@@ -344,6 +353,36 @@ def verify(module):
     return 2 * len(layouts)
 
 
+def drafts(module):
+    """Given the same scores, a drafter must pick the token that the checker draws at the next position."""
+    rng, total, moved = np.random.default_rng(5), 0, 0
+    settings = [dict(), dict(temperature=1.0), dict(temperature=0.7, top_p=0.8), dict(temperature=1.5, top_k=5),
+                dict(temperature=1.0, top_k=1), dict(temperature=0.7), dict(temperature=2.0, top_p=0.5, top_k=40),
+                dict(temperature=1.0, top_k=1 << 30 | 3), dict(temperature=1.0, top_p=1e-6)]
+    for case in range(9):
+        lanes = (1, 2, 4)[case % 3]
+        stored = rng.integers(0, 16, (4, BANDS)) + 16 * rng.integers(0, 9, (4, BANDS))  # Only the low four bits count.
+        rows = rng.permutation(4)[:lanes].astype("<i4")
+        x = rng.normal(-12, 2, (lanes, PREFIX + BANDS)).astype("<f4")
+        tokens = np.full(4096 * 8, 7, "<i4")
+        words, want = [], tokens.copy()
+        for s, row in enumerate(rows):
+            x[s, rng.integers(0, PREFIX + BANDS, 30)] = np.linspace(6, 1, 30, dtype="<f4")
+            x[s, rng.integers(PREFIX, PREFIX + BANDS, 3)] = 5.5
+            words.append(record(2, 50 * case + s, 2 * s, SELECT | SPEC, seed=int(rng.integers(-2**31, 2**31)), row=int(row),
+                                **settings[(total + s) % len(settings)]))
+            ids = np.concatenate([np.arange(PREFIX), PREFIX + 16 * np.arange(BANDS) + stored[row] % 16])
+            full = np.full(VOCAB, -1e6, "<f4")
+            full[ids] = x[s]
+            want[2 * s + 1] = reference(full, [1, *words[s][1:6], SELECT, *words[s][7:]])
+            moved += want[2 * s + 1] != np.argmax(full)
+        total += lanes
+        module.case(f"draft{case}", dict(meta=meta(words), row=rows, draft_x=x, tokens=tokens, carry=stored.astype("<i4")),
+                    [(f"mtp_short_pick_{lanes}", [], ["meta", "row", "draft_x", "tokens", "carry"])], dict(tokens=want))
+    assert moved >= 6, "the cases must include draws other than the best token"
+    return total
+
+
 def seam(module):
     words = record(1024, 9, 0, SELECT, 0.5, seed=4)
     module.case("seam", dict(meta=meta([words]), rows=13), [("nemo_seam_row", [], ["meta", "rows"])],
@@ -434,9 +473,9 @@ if __name__ == "__main__":
     parser.add_argument("--device", choices=("host", "amdgpu"), default="host")
     args = parser.parse_args()
     module = Module(args.source.read_text(), args.device)
-    rows, layouts = draws(module), verify(module)
+    rows, layouts, drafted = draws(module), verify(module), drafts(module)
     seam(module)
     check_distribution()
     check_parser(args.source)
     module.run()
-    print(f"OK: {rows} drawn rows, {layouts} verify layouts and the seam row")
+    print(f"OK: {rows} drawn rows, {drafted} drafts, {layouts} verify layouts and the seam row")

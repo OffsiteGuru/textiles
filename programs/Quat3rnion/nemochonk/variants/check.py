@@ -11,7 +11,7 @@ from loom.model import ModelCard
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MEASURED = "2e6197436a4dbc25c78439b1ccd7abc160261cb9839ccbb2e5f39f746d98381a"
+MEASURED = "7b7b4aeec5e80f8cb9dd56a469ae0db060c76de354b309226ebefa131cfb435e"
 
 
 class PackageTests(unittest.TestCase):

@@ -141,8 +141,9 @@ is greedy: `temperature` 0 takes the best token and ignores the rest.
 Sampling uses the Gumbel-max method over the whole vocabulary. `top_k`, or
 `top_p` below 1, limits the draw to at most 64 candidates. The noise depends
 on the seed and the token's position, so drafted tokens follow the same
-settings and draws as plain decoding. `min_p` and the penalties are parsed
-but not applied.
+settings and draws as plain decoding. The drafter uses the same noise, so
+sampling does not reject a draft only because it was not the likeliest token.
+`min_p` and the penalties are parsed but not applied.
 
 With numpy and `hrx-loom==0.3.0` installed, run
 `python3 tools/test-nemochonk-draw.py` from the repository root to check the
