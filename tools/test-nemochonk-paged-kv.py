@@ -219,6 +219,8 @@ class Group:
         if name == "select":
             cond = a[0].astype(bool)
             return np.where(cond[:, None] if a[1].ndim > cond.ndim else cond, a[1], a[2])
+        if name == "extui" and a[0].dtype == np.bool_:
+            return a[0].astype(TYPES[inner])
         if name in ("cast", "sitofp", "fptosi", "fptrunc", "bitcast"):
             return a[0].view(TYPES[inner]) if name == "bitcast" else a[0].astype(TYPES[inner])
         if name == "extf":

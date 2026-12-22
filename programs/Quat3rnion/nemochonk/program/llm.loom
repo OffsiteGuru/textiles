@@ -95062,12 +95062,12 @@ kernel.def export("ngram_propose_1") @ngram_propose_1() {
       %mk0 = scalar.minsi %len_m1, %cr_m1 : i32
       %mk1 = scalar.minsi %mk0, %kcap : i32
       %max_k = scalar.maxsi %mk1, %z32 : i32
-      %c6_ok = scalar.constant 6 : i32
+      %min_history = scalar.constant 5 : i32
       %hcap32 = scalar.constant 65536 : i32
       %rmask = scalar.constant 65535 : i32
       %win_len = scalar.minsi %L32, %hcap32 : i32
       %win_start = scalar.subi %L32, %win_len : i32
-      %ok_L = scalar.cmpi sge, %win_len, %c6_ok : i32
+      %ok_L = scalar.cmpi sge, %win_len, %min_history : i32
       %ok_k = scalar.cmpi sge, %max_k, %c1_32 : i32
       %do_search = scalar.andi %ok_L, %ok_k : i1
       %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
@@ -95117,7 +95117,7 @@ kernel.def export("ngram_propose_1") @ngram_propose_1() {
         %c3_i = index.constant 3 : index
         %start_o = index.add %c3_i, %tid : index
         %end_o32 = scalar.subi %win_len, %c1_32 : i32
-        %end_ob = scalar.assume %end_o32 [range(%end_o32, 5, 65535)] : i32
+        %end_ob = scalar.assume %end_o32 [range(%end_o32, 4, 65535)] : i32
         %end_o = index.cast %end_ob : i32 to index
         %c512 = index.constant 512 : index
         %loc_best = scf.for %off = [%start_o to %end_o step %c512](%acc = %neg1 : i32) -> (i32) {
@@ -95305,12 +95305,12 @@ kernel.def export("ngram_propose_2") @ngram_propose_2() {
       %mk0 = scalar.minsi %len_m1, %cr_m1 : i32
       %mk1 = scalar.minsi %mk0, %kcap : i32
       %max_k = scalar.maxsi %mk1, %z32 : i32
-      %c6_ok = scalar.constant 6 : i32
+      %min_history = scalar.constant 5 : i32
       %hcap32 = scalar.constant 65536 : i32
       %rmask = scalar.constant 65535 : i32
       %win_len = scalar.minsi %L32, %hcap32 : i32
       %win_start = scalar.subi %L32, %win_len : i32
-      %ok_L = scalar.cmpi sge, %win_len, %c6_ok : i32
+      %ok_L = scalar.cmpi sge, %win_len, %min_history : i32
       %ok_k = scalar.cmpi sge, %max_k, %c1_32 : i32
       %do_search = scalar.andi %ok_L, %ok_k : i1
       %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
@@ -95360,7 +95360,7 @@ kernel.def export("ngram_propose_2") @ngram_propose_2() {
         %c3_i = index.constant 3 : index
         %start_o = index.add %c3_i, %tid : index
         %end_o32 = scalar.subi %win_len, %c1_32 : i32
-        %end_ob = scalar.assume %end_o32 [range(%end_o32, 5, 65535)] : i32
+        %end_ob = scalar.assume %end_o32 [range(%end_o32, 4, 65535)] : i32
         %end_o = index.cast %end_ob : i32 to index
         %c512 = index.constant 512 : index
         %loc_best = scf.for %off = [%start_o to %end_o step %c512](%acc = %neg1 : i32) -> (i32) {
@@ -95549,12 +95549,12 @@ kernel.def export("ngram_propose_4") @ngram_propose_4() {
       %mk0 = scalar.minsi %len_m1, %cr_m1 : i32
       %mk1 = scalar.minsi %mk0, %kcap : i32
       %max_k = scalar.maxsi %mk1, %z32 : i32
-      %c6_ok = scalar.constant 6 : i32
+      %min_history = scalar.constant 5 : i32
       %hcap32 = scalar.constant 65536 : i32
       %rmask = scalar.constant 65535 : i32
       %win_len = scalar.minsi %L32, %hcap32 : i32
       %win_start = scalar.subi %L32, %win_len : i32
-      %ok_L = scalar.cmpi sge, %win_len, %c6_ok : i32
+      %ok_L = scalar.cmpi sge, %win_len, %min_history : i32
       %ok_k = scalar.cmpi sge, %max_k, %c1_32 : i32
       %do_search = scalar.andi %ok_L, %ok_k : i1
       %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
@@ -95604,7 +95604,7 @@ kernel.def export("ngram_propose_4") @ngram_propose_4() {
         %c3_i = index.constant 3 : index
         %start_o = index.add %c3_i, %tid : index
         %end_o32 = scalar.subi %win_len, %c1_32 : i32
-        %end_ob = scalar.assume %end_o32 [range(%end_o32, 5, 65535)] : i32
+        %end_ob = scalar.assume %end_o32 [range(%end_o32, 4, 65535)] : i32
         %end_o = index.cast %end_ob : i32 to index
         %c512 = index.constant 512 : index
         %loc_best = scf.for %off = [%start_o to %end_o step %c512](%acc = %neg1 : i32) -> (i32) {
