@@ -79,6 +79,10 @@ def check(url, restore):
         assert cached == 0, "start with an empty test cache"
         if first.get("disk", {}).get("on"):
             assert first["disk"]["persisted"] > before["disk"]["persisted"]
+            records, size = (first["disk"][k] - before["disk"][k] for k in ("persisted", "persisted_bytes"))
+            print(f"{records} records, {size / records / 1e6:.1f} MB each")
+            # About 40 MB plus 6,120 bytes per token, with room for the reply and headers.
+            assert size / records < 64e6 + 6120 * (count + 512), "saved records do not shrink with the prompt"
     count2, reused, digest2, _ = ask(url, prompt(key), key)
     after = stats(url)
     assert (count2, digest2) == (count, digest), "reply changed after reuse"

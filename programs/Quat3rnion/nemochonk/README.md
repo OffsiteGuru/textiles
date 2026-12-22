@@ -132,8 +132,9 @@ requests and can cost more than prefill for a short prompt.
 
 To test on an isolated server with an empty test cache, run
 `python3 tools/test-nemochonk-cache.py --port 18731` from the repository
-root. Restart with the same cache and repeat with `--restore DIGEST`, using
-the response digest printed on the first run. Use `--lanes` instead of
+root. With disk caching on, it also checks the size of the saved records.
+Restart with the same cache and repeat with `--restore DIGEST`, using the
+response digest printed on the first run. Use `--lanes` instead of
 `--restore` to check four independent conversations.
 
 With numpy and `hrx-loom==0.3.0` installed, run
