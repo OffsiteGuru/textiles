@@ -31356,86 +31356,555 @@ kernel.def export("nemo_snapshot") @nemo_snapshot() {
   view.store %v, %dst[%i, %j] : f32, view<36x256xf32>
   kernel.return
 }
-kernel.def export("nemo_pick") @nemo_pick() {
-  %literal_one = index.constant 1 : index
-  %wg = index.constant 512 : index
-  kernel.launch.config workgroups(%literal_one, %literal_one, %literal_one) workgroup_size(%wg, %literal_one, %literal_one) : index
-} launch(%logits: buffer, %outputs: buffer) {
-  %o = index.constant 0 : offset
-  %x = buffer.view %logits[%o] : buffer -> view<64x512x8xf32>
-  %y = buffer.view %outputs[%o] : buffer -> view<1xi32>
+// ---- Token selection ----
+// Every command draws with the same two kernels. @nemo_row_maxima writes the best (score bits, id) of each
+// 128-token chunk of a logits row, and @nemo_select draws one id per row from the row's plan record: word 2 is the
+// temperature, 5 top_p, 7 top_k and 8 the seed. A temperature of 0, or a row that is not selected, takes the
+// highest logit, and the lowest id of a tie.
+
+// %head is not read. It marks this launch as the output head for hosts that attach a sampler by structure.
+kernel.def export("nemo_row_maxima") @nemo_row_maxima(%rows: index) {
+  %groups = index.constant 8 : index
+  %lanes = index.constant 256 : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %rows, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%rows_arg: index, %meta: buffer, %head: buffer, %partials: buffer, %logits: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, 8)] : index
+  %group = kernel.workgroup.id<x> : index
+  %row_id = kernel.workgroup.id<y> : index
+  %row = index.assume %row_id [lt(%row_id, %rows)] : index
   %lane = kernel.workitem.id<x> : index
-  %literal_zero = index.constant 0 : index
-  %step = index.constant 1 : index
-  %end = index.constant 64 : index
-  %stride = index.constant 512 : index
-  %width = index.constant 8 : index
-  %init = scalar.constant -3.4e38 : f32
-  %none = scalar.constant 262144 : i32
-  %peak, %token = scf.for %i = [%literal_zero to %end step %step](%hi = %init : f32, %id = %none : i32) -> (f32, i32) {
-    %v = vector.load %x[%i, %lane, 0] : view<64x512x8xf32> -> vector<8xf32>
-    %block = index.mul %i, %stride : index
-    %chunk = index.add %block, %lane : index
-    %base = index.mul %chunk, %width : index
-    %start = index.cast %base : index to i32
-    %v0 = vector.extract %v[0] : vector<8xf32> -> f32
-    %off0 = scalar.constant 0 : i32
-    %idx0 = scalar.addi %start, %off0 : i32
-    %better0 = scalar.cmpf ogt, %v0, %hi : f32
-    %best0 = scf.select %better0, %idx0, %id : i32
-    %top0 = scalar.maxnumf %hi, %v0 : f32
-    %v1 = vector.extract %v[1] : vector<8xf32> -> f32
-    %off1 = scalar.constant 1 : i32
-    %idx1 = scalar.addi %start, %off1 : i32
-    %better1 = scalar.cmpf ogt, %v1, %top0 : f32
-    %best1 = scf.select %better1, %idx1, %best0 : i32
-    %top1 = scalar.maxnumf %top0, %v1 : f32
-    %v2 = vector.extract %v[2] : vector<8xf32> -> f32
-    %off2 = scalar.constant 2 : i32
-    %idx2 = scalar.addi %start, %off2 : i32
-    %better2 = scalar.cmpf ogt, %v2, %top1 : f32
-    %best2 = scf.select %better2, %idx2, %best1 : i32
-    %top2 = scalar.maxnumf %top1, %v2 : f32
-    %v3 = vector.extract %v[3] : vector<8xf32> -> f32
-    %off3 = scalar.constant 3 : i32
-    %idx3 = scalar.addi %start, %off3 : i32
-    %better3 = scalar.cmpf ogt, %v3, %top2 : f32
-    %best3 = scf.select %better3, %idx3, %best2 : i32
-    %top3 = scalar.maxnumf %top2, %v3 : f32
-    %v4 = vector.extract %v[4] : vector<8xf32> -> f32
-    %off4 = scalar.constant 4 : i32
-    %idx4 = scalar.addi %start, %off4 : i32
-    %better4 = scalar.cmpf ogt, %v4, %top3 : f32
-    %best4 = scf.select %better4, %idx4, %best3 : i32
-    %top4 = scalar.maxnumf %top3, %v4 : f32
-    %v5 = vector.extract %v[5] : vector<8xf32> -> f32
-    %off5 = scalar.constant 5 : i32
-    %idx5 = scalar.addi %start, %off5 : i32
-    %better5 = scalar.cmpf ogt, %v5, %top4 : f32
-    %best5 = scf.select %better5, %idx5, %best4 : i32
-    %top5 = scalar.maxnumf %top4, %v5 : f32
-    %v6 = vector.extract %v[6] : vector<8xf32> -> f32
-    %off6 = scalar.constant 6 : i32
-    %idx6 = scalar.addi %start, %off6 : i32
-    %better6 = scalar.cmpf ogt, %v6, %top5 : f32
-    %best6 = scf.select %better6, %idx6, %best5 : i32
-    %top6 = scalar.maxnumf %top5, %v6 : f32
-    %v7 = vector.extract %v[7] : vector<8xf32> -> f32
-    %off7 = scalar.constant 7 : i32
-    %idx7 = scalar.addi %start, %off7 : i32
-    %better7 = scalar.cmpf ogt, %v7, %top6 : f32
-    %best7 = scf.select %better7, %idx7, %best6 : i32
-    %top7 = scalar.maxnumf %top6, %v7 : f32
-    scf.yield %top7, %best7 : f32, i32
+  %o0 = index.constant 0 : offset
+  %header = buffer.view %meta[%o0] : buffer -> view<4xi32>
+  %count = view.load %header[0] : view<4xi32> -> i32
+  %row32 = index.cast %row : index to i32
+  %live = scalar.cmpi slt, %row32, %count : i32
+  scf.if %live {
+    %x = buffer.view %logits[%o0] : buffer -> view<[%rows]x2048x16x8xf32>
+    %y = buffer.view %partials[%o0] : buffer -> view<[%rows]x2048x2xi32>
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %c8 = index.constant 8 : index
+    %c16 = index.constant 16 : index
+    %c128 = index.constant 128 : index
+    %lanes = index.constant 256 : index
+    %chunk = index.madd %group, %lanes, %lane : index
+    %base = index.mul %chunk, %c128 : index
+    %floor = scalar.constant -3.0e38 : f32
+    %none = scalar.constant 262144 : i32
+    %best, %id = scf.for %i = [%c0 to %c16 step %c1](%hi = %floor : f32, %at = %none : i32) -> (f32, i32) {
+      %v = vector.load %x[%row, %chunk, %i, 0] : view<[%rows]x2048x16x8xf32> -> vector<8xf32>
+      %first = index.madd %i, %c8, %base : index
+      %first32 = index.cast %first : index to i32
+      %v0 = vector.extract %v[0] : vector<8xf32> -> f32
+      %off0 = scalar.constant 0 : i32
+      %id0 = scalar.addi %first32, %off0 : i32
+      %up0 = scalar.cmpf ogt, %v0, %hi : f32
+      %top0 = scf.select %up0, %v0, %hi : f32
+      %best0 = scf.select %up0, %id0, %at : i32
+      %v1 = vector.extract %v[1] : vector<8xf32> -> f32
+      %off1 = scalar.constant 1 : i32
+      %id1 = scalar.addi %first32, %off1 : i32
+      %up1 = scalar.cmpf ogt, %v1, %top0 : f32
+      %top1 = scf.select %up1, %v1, %top0 : f32
+      %best1 = scf.select %up1, %id1, %best0 : i32
+      %v2 = vector.extract %v[2] : vector<8xf32> -> f32
+      %off2 = scalar.constant 2 : i32
+      %id2 = scalar.addi %first32, %off2 : i32
+      %up2 = scalar.cmpf ogt, %v2, %top1 : f32
+      %top2 = scf.select %up2, %v2, %top1 : f32
+      %best2 = scf.select %up2, %id2, %best1 : i32
+      %v3 = vector.extract %v[3] : vector<8xf32> -> f32
+      %off3 = scalar.constant 3 : i32
+      %id3 = scalar.addi %first32, %off3 : i32
+      %up3 = scalar.cmpf ogt, %v3, %top2 : f32
+      %top3 = scf.select %up3, %v3, %top2 : f32
+      %best3 = scf.select %up3, %id3, %best2 : i32
+      %v4 = vector.extract %v[4] : vector<8xf32> -> f32
+      %off4 = scalar.constant 4 : i32
+      %id4 = scalar.addi %first32, %off4 : i32
+      %up4 = scalar.cmpf ogt, %v4, %top3 : f32
+      %top4 = scf.select %up4, %v4, %top3 : f32
+      %best4 = scf.select %up4, %id4, %best3 : i32
+      %v5 = vector.extract %v[5] : vector<8xf32> -> f32
+      %off5 = scalar.constant 5 : i32
+      %id5 = scalar.addi %first32, %off5 : i32
+      %up5 = scalar.cmpf ogt, %v5, %top4 : f32
+      %top5 = scf.select %up5, %v5, %top4 : f32
+      %best5 = scf.select %up5, %id5, %best4 : i32
+      %v6 = vector.extract %v[6] : vector<8xf32> -> f32
+      %off6 = scalar.constant 6 : i32
+      %id6 = scalar.addi %first32, %off6 : i32
+      %up6 = scalar.cmpf ogt, %v6, %top5 : f32
+      %top6 = scf.select %up6, %v6, %top5 : f32
+      %best6 = scf.select %up6, %id6, %best5 : i32
+      %v7 = vector.extract %v[7] : vector<8xf32> -> f32
+      %off7 = scalar.constant 7 : i32
+      %id7 = scalar.addi %first32, %off7 : i32
+      %up7 = scalar.cmpf ogt, %v7, %top6 : f32
+      %top7 = scf.select %up7, %v7, %top6 : f32
+      %best7 = scf.select %up7, %id7, %best6 : i32
+      scf.yield %top7, %best7 : f32, i32
+    }
+    %bits = scalar.bitcast %best : f32 to i32
+    view.store %bits, %y[%row, %chunk, 0] : i32, view<[%rows]x2048x2xi32>
+    view.store %id, %y[%row, %chunk, 1] : i32, view<[%rows]x2048x2xi32>
   }
-  %max = kernel.workgroup.reduce<maxnumf> %peak : f32
-  %match = scalar.cmpf oeq, %peak, %max : f32
-  %cand = scf.select %match, %token, %none : i32
-  %winner = kernel.workgroup.reduce<minsi> %cand : i32
-  %first = index.cmp eq, %lane, %literal_zero : index
-  scf.if %first {
-    view.store %winner, %y[0] : i32, view<1xi32>
+  kernel.return
+}
+
+// The 32-bit finalizer of MurmurHash3 (public domain).
+func.def inline @nemo_mix(%value: i32) -> (i32) {
+  %c13 = scalar.constant 13 : i32
+  %c16 = scalar.constant 16 : i32
+  %m1 = scalar.constant -2048144789 : i32
+  %m2 = scalar.constant -1028477387 : i32
+  %a = scalar.shrui %value, %c16 : i32
+  %b = scalar.xori %value, %a : i32
+  %c = scalar.muli %b, %m1 : i32
+  %d = scalar.shrui %c, %c13 : i32
+  %e = scalar.xori %c, %d : i32
+  %f = scalar.muli %e, %m2 : i32
+  %g = scalar.shrui %f, %c16 : i32
+  %h = scalar.xori %f, %g : i32
+  func.return %h : i32
+}
+
+// A score relative to the best one, at the row's temperature. The best score is always 0.
+func.def inline @nemo_scaled(%score: f32, %best: f32, %temperature: f32) -> (f32) {
+  %gap = scalar.subf %score, %best : f32
+  %scaled = scalar.divf %gap, %temperature : f32
+  func.return %scaled : f32
+}
+
+// Gumbel noise for one token id, from -2.82 to 22.88. The largest scaled score plus noise is a softmax sample.
+func.def inline @nemo_noise(%key: i32, %id: i32) -> (f32) {
+  %keyed = scalar.xori %key, %id : i32
+  %hash = func.call @nemo_mix(%keyed) : (i32) -> (i32)
+  %hash_f = scalar.uitofp %hash : i32 to f32
+  %unit = scalar.constant 2.3283064365386963e-10 : f32
+  %half = scalar.constant 1.1641532182693481e-10 : f32
+  %below_one = scalar.constant 0.99999994039535522 : f32
+  %wide = scalar.fmaf %hash_f, %unit, %half : f32
+  %u = scalar.minnumf %wide, %below_one : f32
+  // -log(1 - u), by its series where 1 - u would round away the digits of u.
+  %one = scalar.constant 1.0 : f32
+  %third = scalar.constant 0.3333333432674408 : f32
+  %middle = scalar.constant 0.5 : f32
+  %small_u = scalar.constant 0.00390625 : f32
+  %inner = scalar.fmaf %u, %third, %middle : f32
+  %outer = scalar.fmaf %u, %inner, %one : f32
+  %series = scalar.mulf %u, %outer : f32
+  %rest = scalar.subf %one, %u : f32
+  %log = scalar.logf<afn> %rest : f32
+  %direct = scalar.negf %log : f32
+  %is_small = scalar.cmpf olt, %u, %small_u : f32
+  %wait = scf.select %is_small, %series, %direct : f32
+  %log_wait = scalar.logf<afn> %wait : f32
+  %noise = scalar.negf %log_wait : f32
+  func.return %noise : f32
+}
+
+// Sampling is a Gumbel-max race: each id's scaled score gets noise and the highest sum wins, with no sorting and no
+// limit on the candidates. The noise depends on the seed, the token's position and the id alone, so a drafted row
+// draws what plain decode would. top_k and top_p first collect at most 64 candidates in order (the best chunk gives
+// its maximum, then only that chunk is scanned for its next one) and race those.
+kernel.def export("nemo_select") @nemo_select(%rows: index) {
+  %lanes = index.constant 256 : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%lanes, %c1, %c1) : index
+} launch(%rows_arg: index, %meta: buffer, %partials: buffer, %logits: buffer, %out: buffer) {
+  %rows = index.assume %rows_arg [range(%rows_arg, 1, 8)] : index
+  %row_id = kernel.workgroup.id<x> : index
+  %row = index.assume %row_id [lt(%row_id, %rows)] : index
+  %lane = kernel.workitem.id<x> : index
+  %o0 = index.constant 0 : offset
+  %o16 = index.constant 16 : offset
+  %local_bytes = index.constant 16896 : offset
+  %local = buffer.alloca<workgroup> align(16) %local_bytes : buffer
+  %header = buffer.view %meta[%o0] : buffer -> view<4xi32>
+  %count = view.load %header[0] : view<4xi32> -> i32
+  %row32 = index.cast %row : index to i32
+  %live = scalar.cmpi slt, %row32, %count : i32
+  scf.if %live {
+    %o_ids = index.constant 8192 : offset
+    %o_scores = index.constant 16384 : offset
+    %o_picks = index.constant 16640 : offset
+    %chunk_score = buffer.view %local[%o0] : buffer -> view<2048xf32>
+    %chunk_id = buffer.view %local[%o_ids] : buffer -> view<2048xi32>
+    %scores = buffer.view %local[%o_scores] : buffer -> view<64xf32>
+    %picks = buffer.view %local[%o_picks] : buffer -> view<64xi32>
+    %records = buffer.view %meta[%o16] : buffer -> view<[%rows]x9xi32>
+    %maxima = buffer.view %partials[%o0] : buffer -> view<[%rows]x2048x2xi32>
+    %x = buffer.view %logits[%o0] : buffer -> view<[%rows]x262144xf32>
+    %y = buffer.view %out[%o0] : buffer -> view<[%rows]xi32>
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %c128 = index.constant 128 : index
+    %chunks = index.constant 2048 : index
+    %vocab = index.constant 262144 : index
+    %lanes = index.constant 256 : index
+    %z32 = scalar.constant 0 : i32
+    %one32 = scalar.constant 1 : i32
+    %c64 = scalar.constant 64 : i32
+    %zero = scalar.constant 0.0 : f32
+    %floor = scalar.constant -3.0e38 : f32
+    %none = index.cast %vocab : index to i32
+    %leader = index.cmp eq, %lane, %c0 : index
+    %flags = view.load %records[%row, 6] : view<[%rows]x9xi32> -> i32
+    %temperature_bits = view.load %records[%row, 2] : view<[%rows]x9xi32> -> i32
+    %temperature = scalar.bitcast %temperature_bits : i32 to f32
+    %select_bit = scalar.andi %flags, %one32 : i32
+    %selected = scalar.cmpi ne, %select_bit, %z32 : i32
+    %warm = scalar.cmpf ogt, %temperature, %zero : f32
+    %sampled = scalar.andi %selected, %warm : i1
+    // Hosts keep request bits in the top four bits of top_k.
+    %k_word = view.load %records[%row, 7] : view<[%rows]x9xi32> -> i32
+    %k_mask = scalar.constant 268435455 : i32
+    %k_given = scalar.andi %k_word, %k_mask : i32
+    %k_set = scalar.cmpi ne, %k_given, %z32 : i32
+    %k_off = scalar.cmpi eq, %k_given, %z32 : i32
+    %top_p_bits = view.load %records[%row, 5] : view<[%rows]x9xi32> -> i32
+    %top_p = scalar.bitcast %top_p_bits : i32 to f32
+    %one = scalar.constant 1.0 : f32
+    %p_off = scalar.cmpf oge, %top_p, %one : f32
+    %open = scalar.andi %k_off, %p_off : i1
+    %race = scalar.andi %sampled, %open : i1
+    %seed = view.load %records[%row, 8] : view<[%rows]x9xi32> -> i32
+    %start = view.load %records[%row, 1] : view<[%rows]x9xi32> -> i32
+    %length = view.load %records[%row, 0] : view<[%rows]x9xi32> -> i32
+    %position = scalar.addi %start, %length : i32
+    %position_mix = func.call @nemo_mix(%position) : (i32) -> (i32)
+    %seeded = scalar.xori %seed, %position_mix : i32
+    %key = func.call @nemo_mix(%seeded) : (i32) -> (i32)
+    %lowest = scalar.constant -3.4e38 : f32
+    %k_small = scalar.minsi %k_given, %c64 : i32
+    %k_wide = scf.select %k_set, %k_small, %c64 : i32
+    %k32 = scf.select %sampled, %k_wide, %one32 : i32
+    %k_bound = scalar.assume %k32 [range(%k32, 1, 64)] : i32
+    %k = index.cast %k_bound : i32 to index
+    scf.for %c = [%lane to %chunks step %lanes] {
+      %cb = index.assume %c [range(%c, 0, 2047)] : index
+      %bits = view.load %maxima[%row, %cb, 0] : view<[%rows]x2048x2xi32> -> i32
+      %id = view.load %maxima[%row, %cb, 1] : view<[%rows]x2048x2xi32> -> i32
+      %score = scalar.bitcast %bits : i32 to f32
+      view.store %score, %chunk_score[%cb] : f32, view<2048xf32>
+      view.store %id, %chunk_id[%cb] : i32, view<2048xi32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %drawn = scf.if %race -> (i32) {
+      %lane_best = scf.for %c = [%lane to %chunks step %lanes](%hi = %floor : f32) -> (f32) {
+        %cb = index.assume %c [range(%c, 0, 2047)] : index
+        %score = view.load %chunk_score[%cb] : view<2048xf32> -> f32
+        %next = scalar.maxnumf %hi, %score : f32
+        scf.yield %next : f32
+      }
+      %best = kernel.workgroup.reduce<maxnumf> %lane_best : f32
+      // The best id reaches at least -2.82. A chunk that cannot, even with the most noise, is skipped.
+      %reach = scalar.constant -25.8 : f32
+      %lane_sum, %lane_pick = scf.for %c = [%lane to %chunks step %lanes](%hi = %lowest : f32, %at = %none : i32) -> (f32, i32) {
+        %cb = index.assume %c [range(%c, 0, 2047)] : index
+        %chunk_best = view.load %chunk_score[%cb] : view<2048xf32> -> f32
+        %chunk_scaled = func.call @nemo_scaled(%chunk_best, %best, %temperature) : (f32, f32, f32) -> (f32)
+        %can_win = scalar.cmpf oge, %chunk_scaled, %reach : f32
+        %next_hi, %next_at = scf.if %can_win -> (f32, i32) {
+          %base = index.mul %cb, %c128 : index
+          %sum_out, %id_out = scf.for %j = [%c0 to %c128 step %c1](%sum_in = %hi : f32, %id_in = %at : i32) -> (f32, i32) {
+            %id_sum = index.add %base, %j : index
+            %id_at = index.assume %id_sum [range(%id_sum, 0, 262143)] : index
+            %score = view.load %x[%row, %id_at] : view<[%rows]x262144xf32> -> f32
+            %id = index.cast %id_at : index to i32
+            %scaled = func.call @nemo_scaled(%score, %best, %temperature) : (f32, f32, f32) -> (f32)
+            %noise = func.call @nemo_noise(%key, %id) : (i32, i32) -> (f32)
+            %sum = scalar.addf %scaled, %noise : f32
+            // Hosts exclude an id by writing -3e38.
+            %allowed = scalar.cmpf ogt, %score, %floor : f32
+            %higher = scalar.cmpf ogt, %sum, %sum_in : f32
+            %take = scalar.andi %allowed, %higher : i1
+            %next_sum = scf.select %take, %sum, %sum_in : f32
+            %next_id = scf.select %take, %id, %id_in : i32
+            scf.yield %next_sum, %next_id : f32, i32
+          }
+          scf.yield %sum_out, %id_out : f32, i32
+        } else {
+          scf.yield %hi, %at : f32, i32
+        }
+        scf.yield %next_hi, %next_at : f32, i32
+      }
+      %winner_sum = kernel.workgroup.reduce<maxnumf> %lane_sum : f32
+      %won = scalar.cmpf oeq, %lane_sum, %winner_sum : f32
+      %lane_winner = scf.select %won, %lane_pick, %none : i32
+      %winner = kernel.workgroup.reduce<minsi> %lane_winner : i32
+      scf.yield %winner : i32
+    } else {
+      scf.for %r = [%c0 to %k step %c1] {
+        %lane_score, %lane_id = scf.for %c = [%lane to %chunks step %lanes](%hi = %floor : f32, %at = %none : i32) -> (f32, i32) {
+          %cb = index.assume %c [range(%c, 0, 2047)] : index
+          %score = view.load %chunk_score[%cb] : view<2048xf32> -> f32
+          %id = view.load %chunk_id[%cb] : view<2048xi32> -> i32
+          %better = scalar.cmpf ogt, %score, %hi : f32
+          %next_score = scf.select %better, %score, %hi : f32
+          %next_id = scf.select %better, %id, %at : i32
+          scf.yield %next_score, %next_id : f32, i32
+        }
+        %top = kernel.workgroup.reduce<maxnumf> %lane_score : f32
+        %at_top = scalar.cmpf oeq, %lane_score, %top : f32
+        %top_lane_id = scf.select %at_top, %lane_id, %none : i32
+        %top_id = kernel.workgroup.reduce<minsi> %top_lane_id : i32
+        scf.if %leader {
+          %rb = index.assume %r [range(%r, 0, 63)] : index
+          view.store %top, %scores[%rb] : f32, view<64xf32>
+          view.store %top_id, %picks[%rb] : i32, view<64xi32>
+        }
+        %after = index.add %r, %c1 : index
+        %more = index.cmp ult, %after, %k : index
+        scf.if %more {
+          %last_id = scalar.constant 262143 : i32
+          %c7 = scalar.constant 7 : i32
+          %real_id = scalar.minsi %top_id, %last_id : i32
+          %chunk32 = scalar.shrui %real_id, %c7 : i32
+          %chunk_bound = scalar.assume %chunk32 [range(%chunk32, 0, 2047)] : i32
+          %chunk = index.cast %chunk_bound : i32 to index
+          %base = index.mul %chunk, %c128 : index
+          %rest_score, %rest_id = scf.for %j = [%lane to %c128 step %lanes](%hi = %floor : f32, %at = %none : i32) -> (f32, i32) {
+            %id_sum = index.add %base, %j : index
+            %id_at = index.assume %id_sum [range(%id_sum, 0, 262143)] : index
+            %score = view.load %x[%row, %id_at] : view<[%rows]x262144xf32> -> f32
+            %id = index.cast %id_at : index to i32
+            %below = scalar.cmpf olt, %score, %top : f32
+            %tie = scalar.cmpf oeq, %score, %top : f32
+            %later = scalar.cmpi sgt, %id, %top_id : i32
+            %tie_later = scalar.andi %tie, %later : i1
+            %left = scalar.ori %below, %tie_later : i1
+            %higher = scalar.cmpf ogt, %score, %hi : f32
+            %better = scalar.andi %left, %higher : i1
+            %next_score = scf.select %better, %score, %hi : f32
+            %next_id = scf.select %better, %id, %at : i32
+            scf.yield %next_score, %next_id : f32, i32
+          }
+          %second = kernel.workgroup.reduce<maxnumf> %rest_score : f32
+          %at_second = scalar.cmpf oeq, %rest_score, %second : f32
+          %second_lane_id = scf.select %at_second, %rest_id, %none : i32
+          %second_id = kernel.workgroup.reduce<minsi> %second_lane_id : i32
+          scf.if %leader {
+            view.store %second, %chunk_score[%chunk] : f32, view<2048xf32>
+            view.store %second_id, %chunk_id[%chunk] : i32, view<2048xi32>
+          }
+          kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+        }
+      }
+      %picked = scf.if %leader -> (i32) {
+        %fallback = view.load %picks[0] : view<64xi32> -> i32
+        %result = scf.if %sampled -> (i32) {
+          %best = view.load %scores[0] : view<64xf32> -> f32
+          %total = scf.for %r = [%c0 to %k step %c1](%sum = %zero : f32) -> (f32) {
+            %rb = index.assume %r [range(%r, 0, 63)] : index
+            %score = view.load %scores[%rb] : view<64xf32> -> f32
+            %scaled = func.call @nemo_scaled(%score, %best, %temperature) : (f32, f32, f32) -> (f32)
+            %weight = scalar.expf<afn> %scaled : f32
+            %next = scalar.addf %sum, %weight : f32
+            scf.yield %next : f32
+          }
+          // top_p keeps the shortest run of candidates that reaches its share of the total.
+          %share = scalar.mulf %top_p, %total : f32
+          %end_sum, %best_sum, %pick = scf.for %r = [%c0 to %k step %c1](%sum = %zero : f32, %hi = %lowest : f32, %at = %fallback : i32) -> (f32, f32, i32) {
+            %rb = index.assume %r [range(%r, 0, 63)] : index
+            %score = view.load %scores[%rb] : view<64xf32> -> f32
+            %id = view.load %picks[%rb] : view<64xi32> -> i32
+            %scaled = func.call @nemo_scaled(%score, %best, %temperature) : (f32, f32, f32) -> (f32)
+            %weight = scalar.expf<afn> %scaled : f32
+            %next = scalar.addf %sum, %weight : f32
+            %noise = func.call @nemo_noise(%key, %id) : (i32, i32) -> (f32)
+            %noisy = scalar.addf %scaled, %noise : f32
+            %kept = scalar.cmpf olt, %sum, %share : f32
+            %allowed = scalar.cmpf ogt, %score, %floor : f32
+            %higher = scalar.cmpf ogt, %noisy, %hi : f32
+            %usable = scalar.andi %kept, %allowed : i1
+            %take = scalar.andi %usable, %higher : i1
+            %next_hi = scf.select %take, %noisy, %hi : f32
+            %next_at = scf.select %take, %id, %at : i32
+            scf.yield %next, %next_hi, %next_at : f32, f32, i32
+          }
+          scf.yield %pick : i32
+        } else {
+          scf.yield %fallback : i32
+        }
+        scf.yield %result : i32
+      } else {
+        scf.yield %none : i32
+      }
+      scf.yield %picked : i32
+    }
+    scf.if %leader {
+      view.store %drawn, %y[%row] : i32, view<[%rows]xi32>
+    }
   }
+  kernel.return
+}
+
+// One plan record per logits row of a verify command, in @g_spec_accept's row order: a speculative span has a row for
+// each of its inputs, any other selected span has one row. Row j's length is j + 1, so its position is the one
+// plain decode would draw at.
+kernel.def export("nemo_verify_rows") @nemo_verify_rows() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%meta: buffer, %rows_meta: buffer) {
+  %o0 = index.constant 0 : offset
+  %o16 = index.constant 16 : offset
+  %header = buffer.view %meta[%o0] : buffer -> view<4xi32>
+  %records = buffer.view %meta[%o16] : buffer -> view<4x9xi32>
+  %row_header = buffer.view %rows_meta[%o0] : buffer -> view<4xi32>
+  %row_records = buffer.view %rows_meta[%o16] : buffer -> view<8x9xi32>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c9 = index.constant 9 : index
+  %z32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %c4_32 = scalar.constant 4 : i32
+  %c8_32 = scalar.constant 8 : i32
+  scf.for %h = [%c1 to %c4 step %c1] {
+    %word = view.load %header[%h] : view<4xi32> -> i32
+    view.store %word, %row_header[%h] : i32, view<4xi32>
+  }
+  %count_raw = view.load %header[0] : view<4xi32> -> i32
+  %count_max = scalar.minsi %count_raw, %c4_32 : i32
+  %count_bound = scalar.assume %count_max [range(%count_max, 0, 4)] : i32
+  %count = index.cast %count_bound : i32 to index
+  %total = scf.for %s = [%c0 to %count step %c1](%row = %c0 : index) -> (index) {
+    %sb = index.assume %s [range(%s, 0, 3)] : index
+    %length = view.load %records[%sb, 0] : view<4x9xi32> -> i32
+    %flags = view.load %records[%sb, 6] : view<4x9xi32> -> i32
+    %select_bit = scalar.andi %flags, %one32 : i32
+    %spec_bit = scalar.andi %flags, %c4_32 : i32
+    %spec = scalar.cmpi ne, %spec_bit, %z32 : i32
+    %used = scf.select %spec, %length, %select_bit : i32
+    %used_max = scalar.minsi %used, %c8_32 : i32
+    %used_bound = scalar.assume %used_max [range(%used_max, 0, 8)] : i32
+    %used_n = index.cast %used_bound : i32 to index
+    %end = scf.for %j = [%c0 to %used_n step %c1](%at = %row : index) -> (index) {
+      %fits = index.cmp ult, %at, %c8 : index
+      %next = scf.if %fits -> (index) {
+        %rb = index.assume %at [range(%at, 0, 7)] : index
+        scf.for %f = [%c0 to %c9 step %c1] {
+          %word = view.load %records[%sb, %f] : view<4x9xi32> -> i32
+          view.store %word, %row_records[%rb, %f] : i32, view<8x9xi32>
+        }
+        %j32 = index.cast %j : index to i32
+        %prefix = scalar.addi %j32, %one32 : i32
+        %row_length = scf.select %spec, %prefix, %length : i32
+        %row_flags = scalar.ori %flags, %one32 : i32
+        view.store %row_length, %row_records[%rb, 0] : i32, view<8x9xi32>
+        view.store %row_flags, %row_records[%rb, 6] : i32, view<8x9xi32>
+        %up = index.add %at, %c1 : index
+        scf.yield %up : index
+      } else {
+        scf.yield %at : index
+      }
+      scf.yield %next : index
+    }
+    scf.yield %end : index
+  }
+  %total32 = index.cast %total : index to i32
+  view.store %total32, %row_header[0] : i32, view<4xi32>
+  kernel.return
+}
+
+// The same records for the packed verify path, whose logits rows are the live tokens of @map_tokens_c8. A row that
+// @g_spec_accept_c8 does not read is left unselected.
+kernel.def export("nemo_verify_rows_c8") @nemo_verify_rows_c8() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%meta: buffer, %pack_meta: buffer, %rows_meta: buffer) {
+  %o0 = index.constant 0 : offset
+  %o8 = index.constant 8 : offset
+  %o16 = index.constant 16 : offset
+  %o24 = index.constant 24 : offset
+  %header = buffer.view %meta[%o0] : buffer -> view<4xi32>
+  %records = buffer.view %meta[%o16] : buffer -> view<4x9xi32>
+  %pack = buffer.view %pack_meta[%o0] : buffer -> view<2xi32>
+  %first_row = buffer.view %pack_meta[%o8] : buffer -> view<4xi32>
+  %live_rows = buffer.view %pack_meta[%o24] : buffer -> view<4xi32>
+  %row_header = buffer.view %rows_meta[%o0] : buffer -> view<4xi32>
+  %row_records = buffer.view %rows_meta[%o16] : buffer -> view<8x9xi32>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %c8 = index.constant 8 : index
+  %c9 = index.constant 9 : index
+  %z32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %c4_32 = scalar.constant 4 : i32
+  %c8_32 = scalar.constant 8 : i32
+  %unselect = scalar.constant -2 : i32
+  scf.for %h = [%c1 to %c4 step %c1] {
+    %word = view.load %header[%h] : view<4xi32> -> i32
+    view.store %word, %row_header[%h] : i32, view<4xi32>
+  }
+  %live = view.load %pack[0] : view<2xi32> -> i32
+  view.store %live, %row_header[0] : i32, view<4xi32>
+  %count_raw = view.load %pack[1] : view<2xi32> -> i32
+  %count_max = scalar.minsi %count_raw, %c4_32 : i32
+  %count_bound = scalar.assume %count_max [range(%count_max, 0, 4)] : i32
+  %count = index.cast %count_bound : i32 to index
+  scf.for %s = [%c0 to %count step %c1] {
+    %sb = index.assume %s [range(%s, 0, 3)] : index
+    %length = view.load %records[%sb, 0] : view<4x9xi32> -> i32
+    %flags = view.load %records[%sb, 6] : view<4x9xi32> -> i32
+    %spec_bit = scalar.andi %flags, %c4_32 : i32
+    %spec = scalar.cmpi ne, %spec_bit, %z32 : i32
+    %from = view.load %first_row[%sb] : view<4xi32> -> i32
+    %span_rows = view.load %live_rows[%sb] : view<4xi32> -> i32
+    %span_max = scalar.minsi %span_rows, %c8_32 : i32
+    %span_bound = scalar.assume %span_max [range(%span_max, 0, 8)] : i32
+    %span_n = index.cast %span_bound : i32 to index
+    scf.for %j = [%c0 to %span_n step %c1] {
+      %j32 = index.cast %j : index to i32
+      %at32 = scalar.addi %from, %j32 : i32
+      %fits = scalar.cmpi ult, %at32, %c8_32 : i32
+      scf.if %fits {
+        %at_bound = scalar.assume %at32 [range(%at32, 0, 7)] : i32
+        %at = index.cast %at_bound : i32 to index
+        scf.for %f = [%c0 to %c9 step %c1] {
+          %word = view.load %records[%sb, %f] : view<4x9xi32> -> i32
+          view.store %word, %row_records[%at, %f] : i32, view<8x9xi32>
+        }
+        %prefix = scalar.addi %j32, %one32 : i32
+        %is_last = scalar.cmpi eq, %prefix, %span_rows : i32
+        %row_length = scf.select %spec, %prefix, %length : i32
+        %on = scalar.ori %flags, %one32 : i32
+        %off = scalar.andi %flags, %unselect : i32
+        %plain_flags = scf.select %is_last, %flags, %off : i32
+        %row_flags = scf.select %spec, %on, %plain_flags : i32
+        view.store %row_length, %row_records[%at, 0] : i32, view<8x9xi32>
+        view.store %row_flags, %row_records[%at, 6] : i32, view<8x9xi32>
+      }
+    }
+  }
+  kernel.return
+}
+
+// @encode_epoch shortens a lone 1025-token span to 1024 before @llm_seam adds its last token. Restore that token
+// so the seam draws at the span's real position.
+kernel.def export("nemo_seam_row") @nemo_seam_row() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%meta: buffer, %rows_meta: buffer) {
+  %o0 = index.constant 0 : offset
+  %x = buffer.view %meta[%o0] : buffer -> view<13xi32>
+  %y = buffer.view %rows_meta[%o0] : buffer -> view<13xi32>
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c13 = index.constant 13 : index
+  scf.for %i = [%c0 to %c13 step %c1] {
+    %word = view.load %x[%i] : view<13xi32> -> i32
+    view.store %word, %y[%i] : i32, view<13xi32>
+  }
+  %one32 = scalar.constant 1 : i32
+  %length = view.load %x[4] : view<13xi32> -> i32
+  %full = scalar.addi %length, %one32 : i32
+  view.store %full, %y[4] : i32, view<13xi32>
   kernel.return
 }
 
@@ -39420,90 +39889,6 @@ kernel.def export("verify_moe_mix") @verify_moe_mix() {
   view.store %sum, %y[%verify_row, %i] : f32, view<2x768xf32>
   kernel.return
 }
-kernel.def export("verify_nemo_pick") @verify_nemo_pick() {
-  %literal_one = index.constant 1 : index
-  %wg = index.constant 512 : index
-  %verify_count = index.constant 2 : index
-  kernel.launch.config workgroups(%literal_one, %literal_one, %verify_count) workgroup_size(%wg, %literal_one, %literal_one) : index
-} launch(%logits: buffer, %outputs: buffer) {
-  %verify_row = kernel.workgroup.id<z> : index
-  %o = index.constant 0 : offset
-  %x = buffer.view %logits[%o] : buffer -> view<2x64x512x8xf32>
-  %y = buffer.view %outputs[%o] : buffer -> view<2x1xi32>
-  %lane = kernel.workitem.id<x> : index
-  %literal_zero = index.constant 0 : index
-  %step = index.constant 1 : index
-  %end = index.constant 64 : index
-  %stride = index.constant 512 : index
-  %width = index.constant 8 : index
-  %init = scalar.constant -3.4e38 : f32
-  %none = scalar.constant 262144 : i32
-  %peak, %token = scf.for %i = [%literal_zero to %end step %step](%hi = %init : f32, %id = %none : i32) -> (f32, i32) {
-    %v = vector.load %x[%verify_row, %i, %lane, 0] : view<2x64x512x8xf32> -> vector<8xf32>
-    %block = index.mul %i, %stride : index
-    %chunk = index.add %block, %lane : index
-    %base = index.mul %chunk, %width : index
-    %start = index.cast %base : index to i32
-    %v0 = vector.extract %v[0] : vector<8xf32> -> f32
-    %off0 = scalar.constant 0 : i32
-    %idx0 = scalar.addi %start, %off0 : i32
-    %better0 = scalar.cmpf ogt, %v0, %hi : f32
-    %best0 = scf.select %better0, %idx0, %id : i32
-    %top0 = scalar.maxnumf %hi, %v0 : f32
-    %v1 = vector.extract %v[1] : vector<8xf32> -> f32
-    %off1 = scalar.constant 1 : i32
-    %idx1 = scalar.addi %start, %off1 : i32
-    %better1 = scalar.cmpf ogt, %v1, %top0 : f32
-    %best1 = scf.select %better1, %idx1, %best0 : i32
-    %top1 = scalar.maxnumf %top0, %v1 : f32
-    %v2 = vector.extract %v[2] : vector<8xf32> -> f32
-    %off2 = scalar.constant 2 : i32
-    %idx2 = scalar.addi %start, %off2 : i32
-    %better2 = scalar.cmpf ogt, %v2, %top1 : f32
-    %best2 = scf.select %better2, %idx2, %best1 : i32
-    %top2 = scalar.maxnumf %top1, %v2 : f32
-    %v3 = vector.extract %v[3] : vector<8xf32> -> f32
-    %off3 = scalar.constant 3 : i32
-    %idx3 = scalar.addi %start, %off3 : i32
-    %better3 = scalar.cmpf ogt, %v3, %top2 : f32
-    %best3 = scf.select %better3, %idx3, %best2 : i32
-    %top3 = scalar.maxnumf %top2, %v3 : f32
-    %v4 = vector.extract %v[4] : vector<8xf32> -> f32
-    %off4 = scalar.constant 4 : i32
-    %idx4 = scalar.addi %start, %off4 : i32
-    %better4 = scalar.cmpf ogt, %v4, %top3 : f32
-    %best4 = scf.select %better4, %idx4, %best3 : i32
-    %top4 = scalar.maxnumf %top3, %v4 : f32
-    %v5 = vector.extract %v[5] : vector<8xf32> -> f32
-    %off5 = scalar.constant 5 : i32
-    %idx5 = scalar.addi %start, %off5 : i32
-    %better5 = scalar.cmpf ogt, %v5, %top4 : f32
-    %best5 = scf.select %better5, %idx5, %best4 : i32
-    %top5 = scalar.maxnumf %top4, %v5 : f32
-    %v6 = vector.extract %v[6] : vector<8xf32> -> f32
-    %off6 = scalar.constant 6 : i32
-    %idx6 = scalar.addi %start, %off6 : i32
-    %better6 = scalar.cmpf ogt, %v6, %top5 : f32
-    %best6 = scf.select %better6, %idx6, %best5 : i32
-    %top6 = scalar.maxnumf %top5, %v6 : f32
-    %v7 = vector.extract %v[7] : vector<8xf32> -> f32
-    %off7 = scalar.constant 7 : i32
-    %idx7 = scalar.addi %start, %off7 : i32
-    %better7 = scalar.cmpf ogt, %v7, %top6 : f32
-    %best7 = scf.select %better7, %idx7, %best6 : i32
-    %top7 = scalar.maxnumf %top6, %v7 : f32
-    scf.yield %top7, %best7 : f32, i32
-  }
-  %max = kernel.workgroup.reduce<maxnumf> %peak : f32
-  %match = scalar.cmpf oeq, %peak, %max : f32
-  %cand = scf.select %match, %token, %none : i32
-  %winner = kernel.workgroup.reduce<minsi> %cand : i32
-  %first = index.cmp eq, %lane, %literal_zero : index
-  scf.if %first {
-    view.store %winner, %y[%verify_row, 0] : i32, view<2x1xi32>
-  }
-  kernel.return
-}
 kernel.def export("verify_q4_linear_512x3072") @verify_q4_linear_512x3072() {
   %groups = index.constant 512 : index
   %threads = index.constant 64 : index
@@ -42306,96 +42691,6 @@ kernel.def export("ctx_save_multi") @ctx_save_multi() {
       %v = view.load %x[%s, %g, %l] : view<4x112x128xi32> -> i32
       view.store %v, %y[%g, %l] : i32, view<112x128xi32>
     }
-  }
-  kernel.return
-}
-
-kernel.def export("advance_pick_4") @advance_pick_4() {
-  %literal_one = index.constant 1 : index
-  %wg = index.constant 512 : index
-  %verify_count = index.constant 4 : index
-  kernel.launch.config workgroups(%literal_one, %literal_one, %verify_count) workgroup_size(%wg, %literal_one, %literal_one) : index
-} launch(%meta: buffer, %logits: buffer, %outputs: buffer) {
-  %verify_row = kernel.workgroup.id<z> : index
-  %o = index.constant 0 : offset
-  %mhdr = buffer.view %meta[%o] : buffer -> view<4xi32>
-  %msc = view.load %mhdr[0] : view<4xi32> -> i32
-  %x = buffer.view %logits[%o] : buffer -> view<4x64x512x8xf32>
-  %y = buffer.view %outputs[%o] : buffer -> view<4xi32>
-  %lane = kernel.workitem.id<x> : index
-  %literal_zero = index.constant 0 : index
-  %step = index.constant 1 : index
-  %end = index.constant 64 : index
-  %stride = index.constant 512 : index
-  %width = index.constant 8 : index
-  %init = scalar.constant -3.4e38 : f32
-  %none = scalar.constant 262144 : i32
-  %peak, %token = scf.for %i = [%literal_zero to %end step %step](%hi = %init : f32, %id = %none : i32) -> (f32, i32) {
-    %v = vector.load %x[%verify_row, %i, %lane, 0] : view<4x64x512x8xf32> -> vector<8xf32>
-    %block = index.mul %i, %stride : index
-    %chunk = index.add %block, %lane : index
-    %base = index.mul %chunk, %width : index
-    %start = index.cast %base : index to i32
-    %v0 = vector.extract %v[0] : vector<8xf32> -> f32
-    %off0 = scalar.constant 0 : i32
-    %idx0 = scalar.addi %start, %off0 : i32
-    %better0 = scalar.cmpf ogt, %v0, %hi : f32
-    %best0 = scf.select %better0, %idx0, %id : i32
-    %top0 = scalar.maxnumf %hi, %v0 : f32
-    %v1 = vector.extract %v[1] : vector<8xf32> -> f32
-    %off1 = scalar.constant 1 : i32
-    %idx1 = scalar.addi %start, %off1 : i32
-    %better1 = scalar.cmpf ogt, %v1, %top0 : f32
-    %best1 = scf.select %better1, %idx1, %best0 : i32
-    %top1 = scalar.maxnumf %top0, %v1 : f32
-    %v2 = vector.extract %v[2] : vector<8xf32> -> f32
-    %off2 = scalar.constant 2 : i32
-    %idx2 = scalar.addi %start, %off2 : i32
-    %better2 = scalar.cmpf ogt, %v2, %top1 : f32
-    %best2 = scf.select %better2, %idx2, %best1 : i32
-    %top2 = scalar.maxnumf %top1, %v2 : f32
-    %v3 = vector.extract %v[3] : vector<8xf32> -> f32
-    %off3 = scalar.constant 3 : i32
-    %idx3 = scalar.addi %start, %off3 : i32
-    %better3 = scalar.cmpf ogt, %v3, %top2 : f32
-    %best3 = scf.select %better3, %idx3, %best2 : i32
-    %top3 = scalar.maxnumf %top2, %v3 : f32
-    %v4 = vector.extract %v[4] : vector<8xf32> -> f32
-    %off4 = scalar.constant 4 : i32
-    %idx4 = scalar.addi %start, %off4 : i32
-    %better4 = scalar.cmpf ogt, %v4, %top3 : f32
-    %best4 = scf.select %better4, %idx4, %best3 : i32
-    %top4 = scalar.maxnumf %top3, %v4 : f32
-    %v5 = vector.extract %v[5] : vector<8xf32> -> f32
-    %off5 = scalar.constant 5 : i32
-    %idx5 = scalar.addi %start, %off5 : i32
-    %better5 = scalar.cmpf ogt, %v5, %top4 : f32
-    %best5 = scf.select %better5, %idx5, %best4 : i32
-    %top5 = scalar.maxnumf %top4, %v5 : f32
-    %v6 = vector.extract %v[6] : vector<8xf32> -> f32
-    %off6 = scalar.constant 6 : i32
-    %idx6 = scalar.addi %start, %off6 : i32
-    %better6 = scalar.cmpf ogt, %v6, %top5 : f32
-    %best6 = scf.select %better6, %idx6, %best5 : i32
-    %top6 = scalar.maxnumf %top5, %v6 : f32
-    %v7 = vector.extract %v[7] : vector<8xf32> -> f32
-    %off7 = scalar.constant 7 : i32
-    %idx7 = scalar.addi %start, %off7 : i32
-    %better7 = scalar.cmpf ogt, %v7, %top6 : f32
-    %best7 = scf.select %better7, %idx7, %best6 : i32
-    %top7 = scalar.maxnumf %top6, %v7 : f32
-    scf.yield %top7, %best7 : f32, i32
-  }
-  %max = kernel.workgroup.reduce<maxnumf> %peak : f32
-  %match = scalar.cmpf oeq, %peak, %max : f32
-  %cand = scf.select %match, %token, %none : i32
-  %winner = kernel.workgroup.reduce<minsi> %cand : i32
-  %first = index.cmp eq, %lane, %literal_zero : index
-  %vr32 = index.cast %verify_row : index to i32
-  %in_sc = scalar.cmpi slt, %vr32, %msc : i32
-  %do_st = scalar.andi %first, %in_sc : i1
-  scf.if %do_st {
-    view.store %winner, %y[%verify_row] : i32, view<4xi32>
   }
   kernel.return
 }
@@ -46097,91 +46392,6 @@ kernel.def export("v4_moe_mix_norm_round") @v4_moe_mix_norm_round() {
   %rb2 = scalar.fptrunc %r2 : f32 to bf16
   %rf2 = scalar.extf %rb2 : bf16 to f32
   view.store %rf2, %y[%verify_row, %i2] : f32, view<4x768xf32>
-  kernel.return
-}
-
-kernel.def export("v4_nemo_pick") @v4_nemo_pick() {
-  %literal_one = index.constant 1 : index
-  %wg = index.constant 512 : index
-  %verify_count = index.constant 4 : index
-  kernel.launch.config workgroups(%literal_one, %literal_one, %verify_count) workgroup_size(%wg, %literal_one, %literal_one) : index
-} launch(%logits: buffer, %outputs: buffer) {
-  %verify_row = kernel.workgroup.id<z> : index
-  %o = index.constant 0 : offset
-  %x = buffer.view %logits[%o] : buffer -> view<4x64x512x8xf32>
-  %y = buffer.view %outputs[%o] : buffer -> view<4x1xi32>
-  %lane = kernel.workitem.id<x> : index
-  %literal_zero = index.constant 0 : index
-  %step = index.constant 1 : index
-  %end = index.constant 64 : index
-  %stride = index.constant 512 : index
-  %width = index.constant 8 : index
-  %init = scalar.constant -3.4e38 : f32
-  %none = scalar.constant 262144 : i32
-  %peak, %token = scf.for %i = [%literal_zero to %end step %step](%hi = %init : f32, %id = %none : i32) -> (f32, i32) {
-    %v = vector.load %x[%verify_row, %i, %lane, 0] : view<4x64x512x8xf32> -> vector<8xf32>
-    %block = index.mul %i, %stride : index
-    %chunk = index.add %block, %lane : index
-    %base = index.mul %chunk, %width : index
-    %start = index.cast %base : index to i32
-    %v0 = vector.extract %v[0] : vector<8xf32> -> f32
-    %off0 = scalar.constant 0 : i32
-    %idx0 = scalar.addi %start, %off0 : i32
-    %better0 = scalar.cmpf ogt, %v0, %hi : f32
-    %best0 = scf.select %better0, %idx0, %id : i32
-    %top0 = scalar.maxnumf %hi, %v0 : f32
-    %v1 = vector.extract %v[1] : vector<8xf32> -> f32
-    %off1 = scalar.constant 1 : i32
-    %idx1 = scalar.addi %start, %off1 : i32
-    %better1 = scalar.cmpf ogt, %v1, %top0 : f32
-    %best1 = scf.select %better1, %idx1, %best0 : i32
-    %top1 = scalar.maxnumf %top0, %v1 : f32
-    %v2 = vector.extract %v[2] : vector<8xf32> -> f32
-    %off2 = scalar.constant 2 : i32
-    %idx2 = scalar.addi %start, %off2 : i32
-    %better2 = scalar.cmpf ogt, %v2, %top1 : f32
-    %best2 = scf.select %better2, %idx2, %best1 : i32
-    %top2 = scalar.maxnumf %top1, %v2 : f32
-    %v3 = vector.extract %v[3] : vector<8xf32> -> f32
-    %off3 = scalar.constant 3 : i32
-    %idx3 = scalar.addi %start, %off3 : i32
-    %better3 = scalar.cmpf ogt, %v3, %top2 : f32
-    %best3 = scf.select %better3, %idx3, %best2 : i32
-    %top3 = scalar.maxnumf %top2, %v3 : f32
-    %v4 = vector.extract %v[4] : vector<8xf32> -> f32
-    %off4 = scalar.constant 4 : i32
-    %idx4 = scalar.addi %start, %off4 : i32
-    %better4 = scalar.cmpf ogt, %v4, %top3 : f32
-    %best4 = scf.select %better4, %idx4, %best3 : i32
-    %top4 = scalar.maxnumf %top3, %v4 : f32
-    %v5 = vector.extract %v[5] : vector<8xf32> -> f32
-    %off5 = scalar.constant 5 : i32
-    %idx5 = scalar.addi %start, %off5 : i32
-    %better5 = scalar.cmpf ogt, %v5, %top4 : f32
-    %best5 = scf.select %better5, %idx5, %best4 : i32
-    %top5 = scalar.maxnumf %top4, %v5 : f32
-    %v6 = vector.extract %v[6] : vector<8xf32> -> f32
-    %off6 = scalar.constant 6 : i32
-    %idx6 = scalar.addi %start, %off6 : i32
-    %better6 = scalar.cmpf ogt, %v6, %top5 : f32
-    %best6 = scf.select %better6, %idx6, %best5 : i32
-    %top6 = scalar.maxnumf %top5, %v6 : f32
-    %v7 = vector.extract %v[7] : vector<8xf32> -> f32
-    %off7 = scalar.constant 7 : i32
-    %idx7 = scalar.addi %start, %off7 : i32
-    %better7 = scalar.cmpf ogt, %v7, %top6 : f32
-    %best7 = scf.select %better7, %idx7, %best6 : i32
-    %top7 = scalar.maxnumf %top6, %v7 : f32
-    scf.yield %top7, %best7 : f32, i32
-  }
-  %max = kernel.workgroup.reduce<maxnumf> %peak : f32
-  %match = scalar.cmpf oeq, %peak, %max : f32
-  %cand = scf.select %match, %token, %none : i32
-  %winner = kernel.workgroup.reduce<minsi> %cand : i32
-  %first = index.cmp eq, %lane, %literal_zero : index
-  scf.if %first {
-    view.store %winner, %y[%verify_row, 0] : i32, view<4x1xi32>
-  }
   kernel.return
 }
 
@@ -50242,91 +50452,6 @@ kernel.def export("v8_moe_mix_norm_round") @v8_moe_mix_norm_round() {
   %rb2 = scalar.fptrunc %r2 : f32 to bf16
   %rf2 = scalar.extf %rb2 : bf16 to f32
   view.store %rf2, %y[%verify_row, %i2] : f32, view<8x768xf32>
-  kernel.return
-}
-
-kernel.def export("v8_nemo_pick") @v8_nemo_pick() {
-  %literal_one = index.constant 1 : index
-  %wg = index.constant 512 : index
-  %verify_count = index.constant 8 : index
-  kernel.launch.config workgroups(%literal_one, %literal_one, %verify_count) workgroup_size(%wg, %literal_one, %literal_one) : index
-} launch(%logits: buffer, %outputs: buffer) {
-  %verify_row = kernel.workgroup.id<z> : index
-  %o = index.constant 0 : offset
-  %x = buffer.view %logits[%o] : buffer -> view<8x64x512x8xf32>
-  %y = buffer.view %outputs[%o] : buffer -> view<8x1xi32>
-  %lane = kernel.workitem.id<x> : index
-  %literal_zero = index.constant 0 : index
-  %step = index.constant 1 : index
-  %end = index.constant 64 : index
-  %stride = index.constant 512 : index
-  %width = index.constant 8 : index
-  %init = scalar.constant -3.4e38 : f32
-  %none = scalar.constant 262144 : i32
-  %peak, %token = scf.for %i = [%literal_zero to %end step %step](%hi = %init : f32, %id = %none : i32) -> (f32, i32) {
-    %v = vector.load %x[%verify_row, %i, %lane, 0] : view<8x64x512x8xf32> -> vector<8xf32>
-    %block = index.mul %i, %stride : index
-    %chunk = index.add %block, %lane : index
-    %base = index.mul %chunk, %width : index
-    %start = index.cast %base : index to i32
-    %v0 = vector.extract %v[0] : vector<8xf32> -> f32
-    %off0 = scalar.constant 0 : i32
-    %idx0 = scalar.addi %start, %off0 : i32
-    %better0 = scalar.cmpf ogt, %v0, %hi : f32
-    %best0 = scf.select %better0, %idx0, %id : i32
-    %top0 = scalar.maxnumf %hi, %v0 : f32
-    %v1 = vector.extract %v[1] : vector<8xf32> -> f32
-    %off1 = scalar.constant 1 : i32
-    %idx1 = scalar.addi %start, %off1 : i32
-    %better1 = scalar.cmpf ogt, %v1, %top0 : f32
-    %best1 = scf.select %better1, %idx1, %best0 : i32
-    %top1 = scalar.maxnumf %top0, %v1 : f32
-    %v2 = vector.extract %v[2] : vector<8xf32> -> f32
-    %off2 = scalar.constant 2 : i32
-    %idx2 = scalar.addi %start, %off2 : i32
-    %better2 = scalar.cmpf ogt, %v2, %top1 : f32
-    %best2 = scf.select %better2, %idx2, %best1 : i32
-    %top2 = scalar.maxnumf %top1, %v2 : f32
-    %v3 = vector.extract %v[3] : vector<8xf32> -> f32
-    %off3 = scalar.constant 3 : i32
-    %idx3 = scalar.addi %start, %off3 : i32
-    %better3 = scalar.cmpf ogt, %v3, %top2 : f32
-    %best3 = scf.select %better3, %idx3, %best2 : i32
-    %top3 = scalar.maxnumf %top2, %v3 : f32
-    %v4 = vector.extract %v[4] : vector<8xf32> -> f32
-    %off4 = scalar.constant 4 : i32
-    %idx4 = scalar.addi %start, %off4 : i32
-    %better4 = scalar.cmpf ogt, %v4, %top3 : f32
-    %best4 = scf.select %better4, %idx4, %best3 : i32
-    %top4 = scalar.maxnumf %top3, %v4 : f32
-    %v5 = vector.extract %v[5] : vector<8xf32> -> f32
-    %off5 = scalar.constant 5 : i32
-    %idx5 = scalar.addi %start, %off5 : i32
-    %better5 = scalar.cmpf ogt, %v5, %top4 : f32
-    %best5 = scf.select %better5, %idx5, %best4 : i32
-    %top5 = scalar.maxnumf %top4, %v5 : f32
-    %v6 = vector.extract %v[6] : vector<8xf32> -> f32
-    %off6 = scalar.constant 6 : i32
-    %idx6 = scalar.addi %start, %off6 : i32
-    %better6 = scalar.cmpf ogt, %v6, %top5 : f32
-    %best6 = scf.select %better6, %idx6, %best5 : i32
-    %top6 = scalar.maxnumf %top5, %v6 : f32
-    %v7 = vector.extract %v[7] : vector<8xf32> -> f32
-    %off7 = scalar.constant 7 : i32
-    %idx7 = scalar.addi %start, %off7 : i32
-    %better7 = scalar.cmpf ogt, %v7, %top6 : f32
-    %best7 = scf.select %better7, %idx7, %best6 : i32
-    %top7 = scalar.maxnumf %top6, %v7 : f32
-    scf.yield %top7, %best7 : f32, i32
-  }
-  %max = kernel.workgroup.reduce<maxnumf> %peak : f32
-  %match = scalar.cmpf oeq, %peak, %max : f32
-  %cand = scf.select %match, %token, %none : i32
-  %winner = kernel.workgroup.reduce<minsi> %cand : i32
-  %first = index.cmp eq, %lane, %literal_zero : index
-  scf.if %first {
-    view.store %winner, %y[%verify_row, 0] : i32, view<8x1xi32>
-  }
   kernel.return
 }
 
@@ -82406,14 +82531,223 @@ kernel.def export("mtp_short_head_1") @mtp_short_head_1() {
   kernel.return
 }
 
+// The vocabulary id of a drafter shortlist entry: the first 32768 ids, then one id from each 16-id context band.
+func.def inline @nemo_short_id(%carry: buffer, %row: index, %entry: index) -> (i32) {
+  %prefix = index.constant 32768 : index
+  %entry32 = index.cast %entry : index to i32
+  %low = index.cmp ult, %entry, %prefix : index
+  %id = scf.if %low -> (i32) {
+    scf.yield %entry32 : i32
+  } else {
+    %cstride = index.constant 713363712 : offset
+    %coff = index.constant 713043968 : offset
+    %crel = index.scale %row, %cstride : index, offset -> offset
+    %ctx_o = index.add %crel, %coff : offset
+    %ctx = buffer.view %carry[%ctx_o] : buffer -> view<14336xi32>
+    %band_r = index.sub %entry, %prefix : index
+    %band = index.assume %band_r [range(%band_r, 0, 14335)] : index
+    %stored = view.load %ctx[%band] : view<14336xi32> -> i32
+    %c15 = scalar.constant 15 : i32
+    %c16 = scalar.constant 16 : i32
+    %prefix32 = scalar.constant 32768 : i32
+    %within = scalar.andi %stored, %c15 : i32
+    %band32 = index.cast %band : index to i32
+    %first = scalar.muli %band32, %c16 : i32
+    %above = scalar.addi %prefix32, %first : i32
+    %full = scalar.addi %above, %within : i32
+    scf.yield %full : i32
+  }
+  func.return %id : i32
+}
+
+// The drafter's token. At temperature 0 it is the best one. Otherwise it is the winner of the race that @nemo_select
+// runs for the first verified row: same seed, position, ids and noise. So a draft is accepted whenever the drafter's
+// scores are close enough, not only when the draw is the most likely token. Shortlist entries are in vocabulary
+// order, so smaller entries win logit ties. Use the mapped vocabulary id for noise, not the entry number.
+func.def inline @nemo_short_pick(%meta: buffer, %logits: buffer, %tokens: buffer, %carry: buffer, %local: buffer, %s: index, %lane: index, %r32: i32) {
+  %o = index.constant 0 : offset
+  %o16 = index.constant 16 : offset
+  %z32 = scalar.constant 0 : i32
+  %stride = index.constant 188416 : offset
+  %base = index.scale %s, %stride : index, offset -> offset
+  %x = buffer.view %logits[%base] : buffer -> view<47104xf32>
+  %recs = buffer.view %meta[%o16] : buffer -> view<4x9xi32>
+  %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
+  %row = index.cast %rb : i32 to index
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 47104 : index
+  %lanes = index.constant 512 : index
+  %floor = scalar.constant -8388608 : i32
+  %init = scalar.bitcast %floor : i32 to f32
+  %none = scalar.constant 47104 : i32
+  %one32 = scalar.constant 1 : i32
+  %zero = scalar.constant 0.0 : f32
+  %one = scalar.constant 1.0 : f32
+  %peak, %token = scf.for %i = [%lane to %end step %lanes](%hi = %init : f32, %id = %z32 : i32) -> (f32, i32) {
+    %e = index.assume %i [range(%i, 0, 47103)] : index
+    %v = view.load %x[%e] : view<47104xf32> -> f32
+    %idx = index.cast %e : index to i32
+    %better = scalar.cmpf ogt, %v, %hi : f32
+    %best = scf.select %better, %idx, %id : i32
+    %top = scalar.maxnumf %hi, %v : f32
+    scf.yield %top, %best : f32, i32
+  }
+  %max_v = kernel.workgroup.reduce<maxnumf> %peak : f32
+  %tied = scalar.cmpf oeq, %peak, %max_v : f32
+  %cand = scf.select %tied, %token, %none : i32
+  %greedy = kernel.workgroup.reduce<minsi> %cand : i32
+  %first = index.cmp eq, %lane, %begin : index
+  %temperature_bits = view.load %recs[%s, 2] : view<4x9xi32> -> i32
+  %temperature = scalar.bitcast %temperature_bits : i32 to f32
+  %warm = scalar.cmpf ogt, %temperature, %zero : f32
+  %winner = scf.if %warm -> (i32) {
+    %seed = view.load %recs[%s, 8] : view<4x9xi32> -> i32
+    %start = view.load %recs[%s, 1] : view<4x9xi32> -> i32
+    %position = scalar.addi %start, %one32 : i32
+    %position_mix = func.call @nemo_mix(%position) : (i32) -> (i32)
+    %seeded = scalar.xori %seed, %position_mix : i32
+    %key = func.call @nemo_mix(%seeded) : (i32) -> (i32)
+    %top_p_bits = view.load %recs[%s, 5] : view<4x9xi32> -> i32
+    %top_p = scalar.bitcast %top_p_bits : i32 to f32
+    // Hosts keep request bits in the top four bits of top_k.
+    %k_word = view.load %recs[%s, 7] : view<4x9xi32> -> i32
+    %k_mask = scalar.constant 268435455 : i32
+    %k_given = scalar.andi %k_word, %k_mask : i32
+    %k_off = scalar.cmpi eq, %k_given, %z32 : i32
+    %p_off = scalar.cmpf oge, %top_p, %one : f32
+    %open = scalar.andi %k_off, %p_off : i1
+    %c64 = scalar.constant 64 : i32
+    %k_small = scalar.minsi %k_given, %c64 : i32
+    %k_max = scf.select %k_off, %c64, %k_small : i32
+    %drawn = scf.if %open -> (i32) {
+      %lane_sum, %lane_at = scf.for %i = [%lane to %end step %lanes](%hi = %init : f32, %at = %none : i32) -> (f32, i32) {
+        %e = index.assume %i [range(%i, 0, 47103)] : index
+        %v = view.load %x[%e] : view<47104xf32> -> f32
+        %idx = index.cast %e : index to i32
+        %id = func.call @nemo_short_id(%carry, %row, %e) : (buffer, index, index) -> (i32)
+        %scaled = func.call @nemo_scaled(%v, %max_v, %temperature) : (f32, f32, f32) -> (f32)
+        %noise = func.call @nemo_noise(%key, %id) : (i32, i32) -> (f32)
+        %sum = scalar.addf %scaled, %noise : f32
+        %take = scalar.cmpf ogt, %sum, %hi : f32
+        %hi_out = scf.select %take, %sum, %hi : f32
+        %at_out = scf.select %take, %idx, %at : i32
+        scf.yield %hi_out, %at_out : f32, i32
+      }
+      %race_sum = kernel.workgroup.reduce<maxnumf> %lane_sum : f32
+      %race_tied = scalar.cmpf oeq, %lane_sum, %race_sum : f32
+      %race_cand = scf.select %race_tied, %lane_at, %none : i32
+      %race_at = kernel.workgroup.reduce<minsi> %race_cand : i32
+      scf.yield %race_at : i32
+    } else {
+      // Keep each lane's maximum. After each pick only its stripe (92 entries) needs a new maximum.
+      %k_bound = scalar.assume %k_max [range(%k_max, 1, 64)] : i32
+      %k = index.cast %k_bound : i32 to index
+      %length = index.div %end, %lanes : index
+      %offset = index.constant 256 : offset
+      %picks = buffer.view %local[%o] : buffer -> view<64xi32>
+      %before = buffer.view %local[%offset] : buffer -> view<64xf32>
+      scf.if %first {
+        view.store %greedy, %picks[0] : i32, view<64xi32>
+        view.store %zero, %before[0] : f32, view<64xf32>
+      }
+      %last_peak, %last_token, %last_top, %last_id, %total = scf.for %r = [%step to %k step %step](%stripe_v = %peak : f32, %stripe_id = %token : i32, %top = %max_v : f32, %top_id = %greedy : i32, %mass = %one : f32) -> (f32, i32, f32, i32, f32) {
+        %bounded = scalar.assume %top_id [range(%top_id, 0, 47103)] : i32
+        %previous = index.cast %bounded : i32 to index
+        %owner = index.rem %previous, %lanes : index
+        %rest, %rest_id = scf.for %j = [%lane to %length step %lanes](%hi = %init : f32, %at = %none : i32) -> (f32, i32) {
+          %base_j = index.mul %j, %lanes : index
+          %i = index.add %base_j, %owner : index
+          %e = index.assume %i [range(%i, 0, 47103)] : index
+          %v = view.load %x[%e] : view<47104xf32> -> f32
+          %idx = index.cast %e : index to i32
+          %below = scalar.cmpf olt, %v, %top : f32
+          %tie = scalar.cmpf oeq, %v, %top : f32
+          %later = scalar.cmpi sgt, %idx, %top_id : i32
+          %tie_later = scalar.andi %tie, %later : i1
+          %left = scalar.ori %below, %tie_later : i1
+          %higher = scalar.cmpf ogt, %v, %hi : f32
+          %take = scalar.andi %left, %higher : i1
+          %next_hi = scf.select %take, %v, %hi : f32
+          %next_at = scf.select %take, %idx, %at : i32
+          scf.yield %next_hi, %next_at : f32, i32
+        }
+        %replacement = kernel.workgroup.reduce<maxnumf> %rest : f32
+        %match = scalar.cmpf oeq, %rest, %replacement : f32
+        %candidate = scf.select %match, %rest_id, %none : i32
+        %replacement_id = kernel.workgroup.reduce<minsi> %candidate : i32
+        %mine = index.cmp eq, %lane, %owner : index
+        %next_v = scf.select %mine, %replacement, %stripe_v : f32
+        %next_id = scf.select %mine, %replacement_id, %stripe_id : i32
+        %best = kernel.workgroup.reduce<maxnumf> %next_v : f32
+        %won = scalar.cmpf oeq, %next_v, %best : f32
+        %winning = scf.select %won, %next_id, %none : i32
+        %best_id = kernel.workgroup.reduce<minsi> %winning : i32
+        scf.if %first {
+          %rank = index.assume %r [range(%r, 0, 63)] : index
+          view.store %best_id, %picks[%rank] : i32, view<64xi32>
+          view.store %mass, %before[%rank] : f32, view<64xf32>
+        }
+        %scaled = func.call @nemo_scaled(%best, %max_v, %temperature) : (f32, f32, f32) -> (f32)
+        %weight = scalar.expf<afn> %scaled : f32
+        %next_mass = scalar.addf %mass, %weight : f32
+        scf.yield %next_v, %next_id, %best, %best_id, %next_mass : f32, i32, f32, i32, f32
+      }
+      // As in @nemo_select, top_p uses only the mass of the k picks. Race the prefix that reaches that share.
+      %picked = scf.if %first -> (i32) {
+        %share = scalar.mulf %top_p, %total : f32
+        %high, %pick = scf.for %r = [%begin to %k step %step](%hi = %init : f32, %at = %greedy : i32) -> (f32, i32) {
+          %rank = index.assume %r [range(%r, 0, 63)] : index
+          %mass = view.load %before[%rank] : view<64xf32> -> f32
+          %idx = view.load %picks[%rank] : view<64xi32> -> i32
+          %bounded = scalar.assume %idx [range(%idx, 0, 47103)] : i32
+          %e = index.cast %bounded : i32 to index
+          %v = view.load %x[%e] : view<47104xf32> -> f32
+          %id = func.call @nemo_short_id(%carry, %row, %e) : (buffer, index, index) -> (i32)
+          %scaled = func.call @nemo_scaled(%v, %max_v, %temperature) : (f32, f32, f32) -> (f32)
+          %noise = func.call @nemo_noise(%key, %id) : (i32, i32) -> (f32)
+          %sum = scalar.addf %scaled, %noise : f32
+          %kept = scalar.cmpf olt, %mass, %share : f32
+          %higher = scalar.cmpf ogt, %sum, %hi : f32
+          %take = scalar.andi %kept, %higher : i1
+          %next_hi = scf.select %take, %sum, %hi : f32
+          %next_at = scf.select %take, %idx, %at : i32
+          scf.yield %next_hi, %next_at : f32, i32
+        }
+        scf.yield %pick : i32
+      } else {
+        scf.yield %none : i32
+      }
+      scf.yield %picked : i32
+    }
+    scf.yield %drawn : i32
+  } else {
+    scf.yield %greedy : i32
+  }
+  scf.if %first {
+    %winner_b = scalar.assume %winner [range(%winner, 0, 47103)] : i32
+    %entry = index.cast %winner_b : i32 to index
+    %mapped = func.call @nemo_short_id(%carry, %row, %entry) : (buffer, index, index) -> (i32)
+    %cur32 = view.load %recs[%s, 4] : view<4x9xi32> -> i32
+    %dst32 = scalar.addi %cur32, %one32 : i32
+    %dstb = scalar.assume %dst32 [range(%dst32, 0, 4095)] : i32
+    %dst_i = index.cast %dstb : i32 to index
+    %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
+    %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
+    view.store %mapped, %write_id[0] : i32, view<1xi32>
+  }
+  func.return
+}
+
 kernel.def export("mtp_short_pick_1") @mtp_short_pick_1() {
   %c1 = index.constant 1 : index
   %gy = index.constant 1 : index
-  %wg = index.constant 512 : index
-  kernel.launch.config workgroups(%c1, %gy, %c1) workgroup_size(%wg, %c1, %c1) : index
+  %lanes = index.constant 512 : index
+  kernel.launch.config workgroups(%c1, %gy, %c1) workgroup_size(%lanes, %c1, %c1) : index
 } launch(%meta: buffer, %row_of_tok: buffer, %logits: buffer, %tokens: buffer, %carry: buffer) {
   %o = index.constant 0 : offset
-  %o16 = index.constant 16 : offset
+  %bytes = index.constant 512 : offset
+  %local = buffer.alloca<workgroup> align(16) %bytes : buffer
   %s = kernel.workgroup.id<y> : index
   %lane = kernel.workitem.id<x> : index
   %rows = buffer.view %row_of_tok[%o] : buffer -> view<1xi32>
@@ -82421,64 +82755,7 @@ kernel.def export("mtp_short_pick_1") @mtp_short_pick_1() {
   %z32 = scalar.constant 0 : i32
   %active = scalar.cmpi sge, %r32, %z32 : i32
   scf.if %active {
-    %x = buffer.view %logits[%o] : buffer -> view<1x92x512xf32>
-    %begin = index.constant 0 : index
-    %step = index.constant 1 : index
-    %end = index.constant 92 : index
-    %stride = index.constant 512 : index
-    %floor = scalar.constant -8388608 : i32
-    %init = scalar.bitcast %floor : i32 to f32
-    %fallback = scalar.constant 0 : i32
-    %none = scalar.constant 47104 : i32
-    %peak, %token = scf.for %i = [%begin to %end step %step](%hi = %init : f32, %id = %fallback : i32) -> (f32, i32) {
-      %v = view.load %x[%s, %i, %lane] : view<1x92x512xf32> -> f32
-      %j = index.madd %i, %stride, %lane : index
-      %idx = index.cast %j : index to i32
-      %better = scalar.cmpf ogt, %v, %hi : f32
-      %best = scf.select %better, %idx, %id : i32
-      %top = scalar.maxnumf %hi, %v : f32
-      scf.yield %top, %best : f32, i32
-    }
-    %max_v = kernel.workgroup.reduce<maxnumf> %peak : f32
-    %tied = scalar.cmpf oeq, %peak, %max_v : f32
-    %cand = scf.select %tied, %token, %none : i32
-    %winner = kernel.workgroup.reduce<minsi> %cand : i32
-    %first = index.cmp eq, %lane, %begin : index
-    scf.if %first {
-      %prefix = scalar.constant 32768 : i32
-      %low = scalar.cmpi ult, %winner, %prefix : i32
-      %mapped = scf.if %low -> (i32) {
-        scf.yield %winner : i32
-      } else {
-        %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
-        %row_id = index.cast %rb : i32 to index
-        %cstride = index.constant 713363712 : offset
-        %coff = index.constant 713043968 : offset
-        %crel = index.scale %row_id, %cstride : index, offset -> offset
-        %ctx_o = index.add %crel, %coff : offset
-        %ctx = buffer.view %carry[%ctx_o] : buffer -> view<14336xi32>
-        %raw = scalar.subi %winner, %prefix : i32
-        %band_r = index.cast %raw : i32 to index
-        %band = index.assume %band_r [range(%band_r, 0, 14335)] : index
-        %stored = view.load %ctx[%band] : view<14336xi32> -> i32
-        %bmask = scalar.constant 15 : i32
-        %off32 = scalar.andi %stored, %bmask : i32
-        %c16 = scalar.constant 16 : i32
-        %base = scalar.muli %raw, %c16 : i32
-        %sum0 = scalar.addi %prefix, %base : i32
-        %full = scalar.addi %sum0, %off32 : i32
-        scf.yield %full : i32
-      }
-      %recs = buffer.view %meta[%o16] : buffer -> view<4x9xi32>
-      %cur32 = view.load %recs[%s, 4] : view<4x9xi32> -> i32
-      %one32 = scalar.constant 1 : i32
-      %dst32 = scalar.addi %cur32, %one32 : i32
-      %dstb = scalar.assume %dst32 [range(%dst32, 0, 4095)] : i32
-      %dst_i = index.cast %dstb : i32 to index
-      %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
-      %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
-      view.store %mapped, %write_id[0] : i32, view<1xi32>
-    }
+    func.call @nemo_short_pick(%meta, %logits, %tokens, %carry, %local, %s, %lane, %r32) : (buffer, buffer, buffer, buffer, buffer, index, index, i32)
   }
   kernel.return
 }
@@ -90533,11 +90810,12 @@ kernel.def export("mtp_short_head_2") @mtp_short_head_2() {
 kernel.def export("mtp_short_pick_2") @mtp_short_pick_2() {
   %c1 = index.constant 1 : index
   %gy = index.constant 2 : index
-  %wg = index.constant 512 : index
-  kernel.launch.config workgroups(%c1, %gy, %c1) workgroup_size(%wg, %c1, %c1) : index
+  %lanes = index.constant 512 : index
+  kernel.launch.config workgroups(%c1, %gy, %c1) workgroup_size(%lanes, %c1, %c1) : index
 } launch(%meta: buffer, %row_of_tok: buffer, %logits: buffer, %tokens: buffer, %carry: buffer) {
   %o = index.constant 0 : offset
-  %o16 = index.constant 16 : offset
+  %bytes = index.constant 512 : offset
+  %local = buffer.alloca<workgroup> align(16) %bytes : buffer
   %s = kernel.workgroup.id<y> : index
   %lane = kernel.workitem.id<x> : index
   %rows = buffer.view %row_of_tok[%o] : buffer -> view<2xi32>
@@ -90545,64 +90823,7 @@ kernel.def export("mtp_short_pick_2") @mtp_short_pick_2() {
   %z32 = scalar.constant 0 : i32
   %active = scalar.cmpi sge, %r32, %z32 : i32
   scf.if %active {
-    %x = buffer.view %logits[%o] : buffer -> view<2x92x512xf32>
-    %begin = index.constant 0 : index
-    %step = index.constant 1 : index
-    %end = index.constant 92 : index
-    %stride = index.constant 512 : index
-    %floor = scalar.constant -8388608 : i32
-    %init = scalar.bitcast %floor : i32 to f32
-    %fallback = scalar.constant 0 : i32
-    %none = scalar.constant 47104 : i32
-    %peak, %token = scf.for %i = [%begin to %end step %step](%hi = %init : f32, %id = %fallback : i32) -> (f32, i32) {
-      %v = view.load %x[%s, %i, %lane] : view<2x92x512xf32> -> f32
-      %j = index.madd %i, %stride, %lane : index
-      %idx = index.cast %j : index to i32
-      %better = scalar.cmpf ogt, %v, %hi : f32
-      %best = scf.select %better, %idx, %id : i32
-      %top = scalar.maxnumf %hi, %v : f32
-      scf.yield %top, %best : f32, i32
-    }
-    %max_v = kernel.workgroup.reduce<maxnumf> %peak : f32
-    %tied = scalar.cmpf oeq, %peak, %max_v : f32
-    %cand = scf.select %tied, %token, %none : i32
-    %winner = kernel.workgroup.reduce<minsi> %cand : i32
-    %first = index.cmp eq, %lane, %begin : index
-    scf.if %first {
-      %prefix = scalar.constant 32768 : i32
-      %low = scalar.cmpi ult, %winner, %prefix : i32
-      %mapped = scf.if %low -> (i32) {
-        scf.yield %winner : i32
-      } else {
-        %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
-        %row_id = index.cast %rb : i32 to index
-        %cstride = index.constant 713363712 : offset
-        %coff = index.constant 713043968 : offset
-        %crel = index.scale %row_id, %cstride : index, offset -> offset
-        %ctx_o = index.add %crel, %coff : offset
-        %ctx = buffer.view %carry[%ctx_o] : buffer -> view<14336xi32>
-        %raw = scalar.subi %winner, %prefix : i32
-        %band_r = index.cast %raw : i32 to index
-        %band = index.assume %band_r [range(%band_r, 0, 14335)] : index
-        %stored = view.load %ctx[%band] : view<14336xi32> -> i32
-        %bmask = scalar.constant 15 : i32
-        %off32 = scalar.andi %stored, %bmask : i32
-        %c16 = scalar.constant 16 : i32
-        %base = scalar.muli %raw, %c16 : i32
-        %sum0 = scalar.addi %prefix, %base : i32
-        %full = scalar.addi %sum0, %off32 : i32
-        scf.yield %full : i32
-      }
-      %recs = buffer.view %meta[%o16] : buffer -> view<4x9xi32>
-      %cur32 = view.load %recs[%s, 4] : view<4x9xi32> -> i32
-      %one32 = scalar.constant 1 : i32
-      %dst32 = scalar.addi %cur32, %one32 : i32
-      %dstb = scalar.assume %dst32 [range(%dst32, 0, 4095)] : i32
-      %dst_i = index.cast %dstb : i32 to index
-      %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
-      %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
-      view.store %mapped, %write_id[0] : i32, view<1xi32>
-    }
+    func.call @nemo_short_pick(%meta, %logits, %tokens, %carry, %local, %s, %lane, %r32) : (buffer, buffer, buffer, buffer, buffer, index, index, i32)
   }
   kernel.return
 }
@@ -91921,11 +92142,12 @@ kernel.def export("mtp_short_head_4") @mtp_short_head_4() {
 kernel.def export("mtp_short_pick_4") @mtp_short_pick_4() {
   %c1 = index.constant 1 : index
   %gy = index.constant 4 : index
-  %wg = index.constant 512 : index
-  kernel.launch.config workgroups(%c1, %gy, %c1) workgroup_size(%wg, %c1, %c1) : index
+  %lanes = index.constant 512 : index
+  kernel.launch.config workgroups(%c1, %gy, %c1) workgroup_size(%lanes, %c1, %c1) : index
 } launch(%meta: buffer, %row_of_tok: buffer, %logits: buffer, %tokens: buffer, %carry: buffer) {
   %o = index.constant 0 : offset
-  %o16 = index.constant 16 : offset
+  %bytes = index.constant 512 : offset
+  %local = buffer.alloca<workgroup> align(16) %bytes : buffer
   %s = kernel.workgroup.id<y> : index
   %lane = kernel.workitem.id<x> : index
   %rows = buffer.view %row_of_tok[%o] : buffer -> view<4xi32>
@@ -91933,64 +92155,7 @@ kernel.def export("mtp_short_pick_4") @mtp_short_pick_4() {
   %z32 = scalar.constant 0 : i32
   %active = scalar.cmpi sge, %r32, %z32 : i32
   scf.if %active {
-    %x = buffer.view %logits[%o] : buffer -> view<4x92x512xf32>
-    %begin = index.constant 0 : index
-    %step = index.constant 1 : index
-    %end = index.constant 92 : index
-    %stride = index.constant 512 : index
-    %floor = scalar.constant -8388608 : i32
-    %init = scalar.bitcast %floor : i32 to f32
-    %fallback = scalar.constant 0 : i32
-    %none = scalar.constant 47104 : i32
-    %peak, %token = scf.for %i = [%begin to %end step %step](%hi = %init : f32, %id = %fallback : i32) -> (f32, i32) {
-      %v = view.load %x[%s, %i, %lane] : view<4x92x512xf32> -> f32
-      %j = index.madd %i, %stride, %lane : index
-      %idx = index.cast %j : index to i32
-      %better = scalar.cmpf ogt, %v, %hi : f32
-      %best = scf.select %better, %idx, %id : i32
-      %top = scalar.maxnumf %hi, %v : f32
-      scf.yield %top, %best : f32, i32
-    }
-    %max_v = kernel.workgroup.reduce<maxnumf> %peak : f32
-    %tied = scalar.cmpf oeq, %peak, %max_v : f32
-    %cand = scf.select %tied, %token, %none : i32
-    %winner = kernel.workgroup.reduce<minsi> %cand : i32
-    %first = index.cmp eq, %lane, %begin : index
-    scf.if %first {
-      %prefix = scalar.constant 32768 : i32
-      %low = scalar.cmpi ult, %winner, %prefix : i32
-      %mapped = scf.if %low -> (i32) {
-        scf.yield %winner : i32
-      } else {
-        %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
-        %row_id = index.cast %rb : i32 to index
-        %cstride = index.constant 713363712 : offset
-        %coff = index.constant 713043968 : offset
-        %crel = index.scale %row_id, %cstride : index, offset -> offset
-        %ctx_o = index.add %crel, %coff : offset
-        %ctx = buffer.view %carry[%ctx_o] : buffer -> view<14336xi32>
-        %raw = scalar.subi %winner, %prefix : i32
-        %band_r = index.cast %raw : i32 to index
-        %band = index.assume %band_r [range(%band_r, 0, 14335)] : index
-        %stored = view.load %ctx[%band] : view<14336xi32> -> i32
-        %bmask = scalar.constant 15 : i32
-        %off32 = scalar.andi %stored, %bmask : i32
-        %c16 = scalar.constant 16 : i32
-        %base = scalar.muli %raw, %c16 : i32
-        %sum0 = scalar.addi %prefix, %base : i32
-        %full = scalar.addi %sum0, %off32 : i32
-        scf.yield %full : i32
-      }
-      %recs = buffer.view %meta[%o16] : buffer -> view<4x9xi32>
-      %cur32 = view.load %recs[%s, 4] : view<4x9xi32> -> i32
-      %one32 = scalar.constant 1 : i32
-      %dst32 = scalar.addi %cur32, %one32 : i32
-      %dstb = scalar.assume %dst32 [range(%dst32, 0, 4095)] : i32
-      %dst_i = index.cast %dstb : i32 to index
-      %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
-      %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
-      view.store %mapped, %write_id[0] : i32, view<1xi32>
-    }
+    func.call @nemo_short_pick(%meta, %logits, %tokens, %carry, %local, %s, %lane, %r32) : (buffer, buffer, buffer, buffer, buffer, index, index, i32)
   }
   kernel.return
 }
@@ -107011,99 +107176,6 @@ kernel.def export("dsa8c_proj_qnorm") @dsa8c_proj_qnorm() {
   kernel.return
 }
 
-kernel.def export("v8c_nemo_pick") @v8c_nemo_pick() {
-  %literal_one = index.constant 1 : index
-  %wg = index.constant 512 : index
-  %verify_count = index.constant 8 : index
-  kernel.launch.config workgroups(%literal_one, %literal_one, %verify_count) workgroup_size(%wg, %literal_one, %literal_one) : index
-} launch(%logits: buffer, %outputs: buffer, %pack_meta: buffer) {
-  %pm_o0 = index.constant 0 : offset
-  %pm_v0 = buffer.view %pack_meta[%pm_o0] : buffer -> view<16xi32>
-  %pm_nl = view.load %pm_v0[0] : view<16xi32> -> i32
-  %pm_tok = kernel.workgroup.id<z> : index
-  %pm_tok32 = index.cast %pm_tok : index to i32
-  %pm_go = scalar.cmpi slt, %pm_tok32, %pm_nl : i32
-  scf.if %pm_go {
-    %verify_row = kernel.workgroup.id<z> : index
-    %o = index.constant 0 : offset
-    %x = buffer.view %logits[%o] : buffer -> view<8x64x512x8xf32>
-    %y = buffer.view %outputs[%o] : buffer -> view<8x1xi32>
-    %lane = kernel.workitem.id<x> : index
-    %literal_zero = index.constant 0 : index
-    %step = index.constant 1 : index
-    %end = index.constant 64 : index
-    %stride = index.constant 512 : index
-    %width = index.constant 8 : index
-    %init = scalar.constant -3.4e38 : f32
-    %none = scalar.constant 262144 : i32
-    %peak, %token = scf.for %i = [%literal_zero to %end step %step](%hi = %init : f32, %id = %none : i32) -> (f32, i32) {
-    %v = vector.load %x[%verify_row, %i, %lane, 0] : view<8x64x512x8xf32> -> vector<8xf32>
-    %block = index.mul %i, %stride : index
-    %chunk = index.add %block, %lane : index
-    %base = index.mul %chunk, %width : index
-    %start = index.cast %base : index to i32
-    %v0 = vector.extract %v[0] : vector<8xf32> -> f32
-    %off0 = scalar.constant 0 : i32
-    %idx0 = scalar.addi %start, %off0 : i32
-    %better0 = scalar.cmpf ogt, %v0, %hi : f32
-    %best0 = scf.select %better0, %idx0, %id : i32
-    %top0 = scalar.maxnumf %hi, %v0 : f32
-    %v1 = vector.extract %v[1] : vector<8xf32> -> f32
-    %off1 = scalar.constant 1 : i32
-    %idx1 = scalar.addi %start, %off1 : i32
-    %better1 = scalar.cmpf ogt, %v1, %top0 : f32
-    %best1 = scf.select %better1, %idx1, %best0 : i32
-    %top1 = scalar.maxnumf %top0, %v1 : f32
-    %v2 = vector.extract %v[2] : vector<8xf32> -> f32
-    %off2 = scalar.constant 2 : i32
-    %idx2 = scalar.addi %start, %off2 : i32
-    %better2 = scalar.cmpf ogt, %v2, %top1 : f32
-    %best2 = scf.select %better2, %idx2, %best1 : i32
-    %top2 = scalar.maxnumf %top1, %v2 : f32
-    %v3 = vector.extract %v[3] : vector<8xf32> -> f32
-    %off3 = scalar.constant 3 : i32
-    %idx3 = scalar.addi %start, %off3 : i32
-    %better3 = scalar.cmpf ogt, %v3, %top2 : f32
-    %best3 = scf.select %better3, %idx3, %best2 : i32
-    %top3 = scalar.maxnumf %top2, %v3 : f32
-    %v4 = vector.extract %v[4] : vector<8xf32> -> f32
-    %off4 = scalar.constant 4 : i32
-    %idx4 = scalar.addi %start, %off4 : i32
-    %better4 = scalar.cmpf ogt, %v4, %top3 : f32
-    %best4 = scf.select %better4, %idx4, %best3 : i32
-    %top4 = scalar.maxnumf %top3, %v4 : f32
-    %v5 = vector.extract %v[5] : vector<8xf32> -> f32
-    %off5 = scalar.constant 5 : i32
-    %idx5 = scalar.addi %start, %off5 : i32
-    %better5 = scalar.cmpf ogt, %v5, %top4 : f32
-    %best5 = scf.select %better5, %idx5, %best4 : i32
-    %top5 = scalar.maxnumf %top4, %v5 : f32
-    %v6 = vector.extract %v[6] : vector<8xf32> -> f32
-    %off6 = scalar.constant 6 : i32
-    %idx6 = scalar.addi %start, %off6 : i32
-    %better6 = scalar.cmpf ogt, %v6, %top5 : f32
-    %best6 = scf.select %better6, %idx6, %best5 : i32
-    %top6 = scalar.maxnumf %top5, %v6 : f32
-    %v7 = vector.extract %v[7] : vector<8xf32> -> f32
-    %off7 = scalar.constant 7 : i32
-    %idx7 = scalar.addi %start, %off7 : i32
-    %better7 = scalar.cmpf ogt, %v7, %top6 : f32
-    %best7 = scf.select %better7, %idx7, %best6 : i32
-    %top7 = scalar.maxnumf %top6, %v7 : f32
-    scf.yield %top7, %best7 : f32, i32
-    }
-    %max = kernel.workgroup.reduce<maxnumf> %peak : f32
-    %match = scalar.cmpf oeq, %peak, %max : f32
-    %cand = scf.select %match, %token, %none : i32
-    %winner = kernel.workgroup.reduce<minsi> %cand : i32
-    %first = index.cmp eq, %lane, %literal_zero : index
-    scf.if %first {
-    view.store %winner, %y[%verify_row, 0] : i32, view<8x1xi32>
-    }
-  }
-  kernel.return
-}
-
 kernel.def export("v8c_gdp_norm") @v8c_gdp_norm() {
   %gx = index.constant 24 : index
   %gy = index.constant 8 : index
@@ -120188,6 +120260,8 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %adv_c4 = index.constant 4 : index
   %adv_c8 = index.constant 8 : index
   %adv_is1 = index.cmp ule, %width, %adv_c1 : index
+  %adv_log_b = index.constant 4194304 : offset
+  %adv_log = buffer.alloca<global> align(256) %adv_log_b : buffer
   scf.if %adv_is1 {
 
 
@@ -124713,13 +124787,10 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   kernel.launch @nemo_write(%t3, %t13, %w1107, %w1108) : (buffer, buffer, view<6xi8>, view<6xi8>)
 
   kernel.launch @step_readnorm(%t3, %w1109, %w1110, %t9) : (buffer, view<6xi8>, view<6144xi8>, buffer)
-  %t4613b = index.constant 1048576 : offset
-  %t4613 = buffer.alloca<global> align(256) %t4613b : buffer
 
-  kernel.launch @q4_linear_262144x3072(%t9, %w1111, %t4613) : (buffer, view<452984832xi8>, buffer)
+  kernel.launch @q4_linear_262144x3072(%t9, %w1111, %adv_log) : (buffer, view<452984832xi8>, buffer)
   kernel.launch @spec_export_1(%t9, %residual) : (buffer, buffer)
-  kernel.launch @nemo_pick(%t4613, %outputs) : (buffer, buffer)
-  kernel.launch @ctx_single(%t4613, %metadata, %residual) : (buffer, buffer, buffer)
+  kernel.launch @ctx_single(%adv_log, %metadata, %residual) : (buffer, buffer, buffer)
 
   
   } else {
@@ -127766,11 +127837,8 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %a4_predh_b = index.constant 49152 : offset
   %a4_predh = buffer.alloca<global> align(256) %a4_predh_b : buffer
   kernel.launch @advance_gather_last_4(%metadata, %a4_t9, %a4_predh) : (buffer, buffer, buffer)
-  %a4_log_b = index.constant 4194304 : offset
-  %a4_log = buffer.alloca<global> align(256) %a4_log_b : buffer
-  kernel.launch @v4_q4_linear_262144x3072(%a4_predh, %w1111, %a4_log) : (buffer, view<452984832xi8>, buffer)
-  kernel.launch @advance_pick_4(%metadata, %a4_log, %outputs) : (buffer, buffer, buffer)
-  kernel.launch @ctx_advance_4(%a4_log, %metadata, %residual) : (buffer, buffer, buffer)
+  kernel.launch @v4_q4_linear_262144x3072(%a4_predh, %w1111, %adv_log) : (buffer, view<452984832xi8>, buffer)
+  kernel.launch @ctx_advance_4(%adv_log, %metadata, %residual) : (buffer, buffer, buffer)
   kernel.launch @v4_spec_export(%a4_t9, %residual) : (buffer, buffer)
     } else {
       %adv_is8 = index.cmp ule, %width, %adv_c8 : index
@@ -130816,11 +130884,8 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %a8_predh_b = index.constant 49152 : offset
   %a8_predh = buffer.alloca<global> align(256) %a8_predh_b : buffer
   kernel.launch @advance_gather_last_8(%metadata, %a8_t9, %a8_predh) : (buffer, buffer, buffer)
-  %a8_log_b = index.constant 4194304 : offset
-  %a8_log = buffer.alloca<global> align(256) %a8_log_b : buffer
-  kernel.launch @v4_q4_linear_262144x3072(%a8_predh, %w1111, %a8_log) : (buffer, view<452984832xi8>, buffer)
-  kernel.launch @advance_pick_4(%metadata, %a8_log, %outputs) : (buffer, buffer, buffer)
-  kernel.launch @ctx_advance_4(%a8_log, %metadata, %residual) : (buffer, buffer, buffer)
+  kernel.launch @v4_q4_linear_262144x3072(%a8_predh, %w1111, %adv_log) : (buffer, view<452984832xi8>, buffer)
+  kernel.launch @ctx_advance_4(%adv_log, %metadata, %residual) : (buffer, buffer, buffer)
   kernel.launch @v8_spec_export(%a8_t9, %residual) : (buffer, buffer)
       } else {
   %apf_row_b = index.constant 16384 : offset
@@ -136145,15 +136210,17 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %apf_predh_b = index.constant 49152 : offset
   %apf_predh = buffer.alloca<global> align(256) %apf_predh_b : buffer
   kernel.launch @advance_gather_last_4096(%metadata, %apf_pref_t9, %apf_predh) : (buffer, buffer, buffer)
-  %apf_log_b = index.constant 4194304 : offset
-  %apf_log = buffer.alloca<global> align(256) %apf_log_b : buffer
-  kernel.launch @v4_q4_linear_262144x3072(%apf_predh, %w1111, %apf_log) : (buffer, view<452984832xi8>, buffer)
-  kernel.launch @advance_pick_4(%metadata, %apf_log, %outputs) : (buffer, buffer, buffer)
-  kernel.launch @ctx_advance_4(%apf_log, %metadata, %residual) : (buffer, buffer, buffer)
+  kernel.launch @v4_q4_linear_262144x3072(%apf_predh, %w1111, %adv_log) : (buffer, view<452984832xi8>, buffer)
+  kernel.launch @ctx_advance_4(%adv_log, %metadata, %residual) : (buffer, buffer, buffer)
   kernel.launch @spec_export_1024(%apf_pref_t9, %residual) : (buffer, buffer)
       }
     }
   }
+  %adv_part_b = index.constant 65536 : offset
+  %adv_part = buffer.alloca<global> align(256) %adv_part_b : buffer
+  %adv_draws = index.constant 4 : index
+  kernel.launch @nemo_row_maxima[%adv_draws](%adv_draws, %metadata, %w1111, %adv_part, %adv_log) : [index](index, buffer, view<452984832xi8>, buffer, buffer)
+  kernel.launch @nemo_select[%adv_draws](%adv_draws, %metadata, %adv_part, %adv_log, %outputs) : [index](index, buffer, buffer, buffer, buffer)
   command.return
 }
 
@@ -140994,7 +141061,14 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %t4613b = index.constant 2097152 : offset
   %t4613 = buffer.alloca<global> align(256) %t4613b : buffer
   kernel.launch @verify_q4_linear_262144x3072(%t9, %w1111, %t4613) : (buffer, view<452984832xi8>, buffer)
-  kernel.launch @verify_nemo_pick(%t4613, %predictions) : (buffer, buffer)
+  %v2_rows_meta_b = index.constant 304 : offset
+  %v2_rows_meta = buffer.alloca<global> align(256) %v2_rows_meta_b : buffer
+  kernel.launch @nemo_verify_rows(%metadata, %v2_rows_meta) : (buffer, buffer)
+  %v2_part_b = index.constant 32768 : offset
+  %v2_part = buffer.alloca<global> align(256) %v2_part_b : buffer
+  %v2_draws = index.constant 2 : index
+  kernel.launch @nemo_row_maxima[%v2_draws](%v2_draws, %v2_rows_meta, %w1111, %v2_part, %t4613) : [index](index, buffer, view<452984832xi8>, buffer, buffer)
+  kernel.launch @nemo_select[%v2_draws](%v2_draws, %v2_rows_meta, %v2_part, %t4613, %predictions) : [index](index, buffer, buffer, buffer, buffer)
   %spans = config.get @llm.spans : index
   %rows = index.constant 2 : index
   %n = config.get @llm.tokens : index
@@ -144055,7 +144129,14 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %v4_preds = buffer.alloca<global> align(256) %v4_preds_b : buffer
   %v4_rep_b = index.constant 256 : offset
   %v4_rep = buffer.alloca<global> align(256) %v4_rep_b : buffer
-  kernel.launch @v4_nemo_pick(%v4_log, %v4_preds) : (buffer, buffer)
+  %v4_rows_meta_b = index.constant 304 : offset
+  %v4_rows_meta = buffer.alloca<global> align(256) %v4_rows_meta_b : buffer
+  kernel.launch @nemo_verify_rows(%metadata, %v4_rows_meta) : (buffer, buffer)
+  %v4_part_b = index.constant 65536 : offset
+  %v4_part = buffer.alloca<global> align(256) %v4_part_b : buffer
+  %v4_draws = index.constant 4 : index
+  kernel.launch @nemo_row_maxima[%v4_draws](%v4_draws, %v4_rows_meta, %w1111, %v4_part, %v4_log) : [index](index, buffer, view<452984832xi8>, buffer, buffer)
+  kernel.launch @nemo_select[%v4_draws](%v4_draws, %v4_rows_meta, %v4_part, %v4_log, %v4_preds) : [index](index, buffer, buffer, buffer, buffer)
   %v4_spans = config.get @llm.spans : index
   %v4_rows = index.constant 4 : index
   %v4_ntok = config.get @llm.tokens : index
@@ -147111,7 +147192,14 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %v8_preds_b = index.constant 32 : offset
   %v8_preds = buffer.alloca<global> align(256) %v8_preds_b : buffer
   kernel.launch @v8c_q4_linear_262144x3072(%v8_t9, %w1111, %v8_pm, %v8_log) : (buffer, view<452984832xi8>, buffer, buffer)
-  kernel.launch @v8c_nemo_pick(%v8_log, %v8_preds, %v8_pm) : (buffer, buffer, buffer)
+  %v8_rows_meta_b = index.constant 304 : offset
+  %v8_rows_meta = buffer.alloca<global> align(256) %v8_rows_meta_b : buffer
+  kernel.launch @nemo_verify_rows_c8(%metadata, %v8_pm, %v8_rows_meta) : (buffer, buffer, buffer)
+  %v8_part_b = index.constant 131072 : offset
+  %v8_part = buffer.alloca<global> align(256) %v8_part_b : buffer
+  %v8_draws = index.constant 8 : index
+  kernel.launch @nemo_row_maxima[%v8_draws](%v8_draws, %v8_rows_meta, %w1111, %v8_part, %v8_log) : [index](index, buffer, view<452984832xi8>, buffer, buffer)
+  kernel.launch @nemo_select[%v8_draws](%v8_draws, %v8_rows_meta, %v8_part, %v8_log, %v8_preds) : [index](index, buffer, buffer, buffer, buffer)
   kernel.launch @g_spec_accept_c8(%metadata, %v8_pm, %tokens, %v8_preds, %committed, %results) : (buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @spec_commit_c(%origins, %metadata, %v8_pm, %committed, %v8_pairs, %arena, %v8_s29o) : (buffer, buffer, buffer, buffer, buffer, buffer, offset)
   kernel.launch @ctx_verify_c8(%v8_log, %v8_pm, %results, %residual) : (buffer, buffer, buffer, buffer)
@@ -152454,7 +152542,14 @@ command.def public @llm_verify() launch(%weights: buffer, %residual: buffer, %me
   %vpf_preds = buffer.alloca<global> align(256) %vpf_preds_b : buffer
   %vpf_rep_b = index.constant 256 : offset
   %vpf_rep = buffer.alloca<global> align(256) %vpf_rep_b : buffer
-  kernel.launch @v8_nemo_pick(%vpf_log, %vpf_preds) : (buffer, buffer)
+  %vpf_rows_meta_b = index.constant 304 : offset
+  %vpf_rows_meta = buffer.alloca<global> align(256) %vpf_rows_meta_b : buffer
+  kernel.launch @nemo_verify_rows(%vpf_meta, %vpf_rows_meta) : (buffer, buffer)
+  %vpf_part_b = index.constant 131072 : offset
+  %vpf_part = buffer.alloca<global> align(256) %vpf_part_b : buffer
+  %vpf_draws = index.constant 8 : index
+  kernel.launch @nemo_row_maxima[%vpf_draws](%vpf_draws, %vpf_rows_meta, %w1111, %vpf_part, %vpf_log) : [index](index, buffer, view<452984832xi8>, buffer, buffer)
+  kernel.launch @nemo_select[%vpf_draws](%vpf_draws, %vpf_rows_meta, %vpf_part, %vpf_log, %vpf_preds) : [index](index, buffer, buffer, buffer, buffer)
   %vpf_spans = index.constant 4 : index
   %vpf_rows = index.constant 8 : index
   %vpf_ntok = config.get @llm.tokens : index
@@ -159393,7 +159488,14 @@ command.def public @llm_seam() launch(%weights: buffer, %residual: buffer, %meta
   %seam_hidden_off = index.constant 12582912 : offset
   %seam_hidden = buffer.view %residual[%seam_hidden_off] : buffer -> view<3072xf32>
   kernel.launch @spec_export_1(%t9, %seam_hidden) : (buffer, view<3072xf32>)
-  kernel.launch @nemo_pick(%t4613, %outputs) : (buffer, buffer)
+  %seam_rows_meta_b = index.constant 304 : offset
+  %seam_rows_meta = buffer.alloca<global> align(256) %seam_rows_meta_b : buffer
+  kernel.launch @nemo_seam_row(%metadata, %seam_rows_meta) : (buffer, buffer)
+  %seam_part_b = index.constant 16384 : offset
+  %seam_part = buffer.alloca<global> align(256) %seam_part_b : buffer
+  %seam_draws = index.constant 1 : index
+  kernel.launch @nemo_row_maxima[%seam_draws](%seam_draws, %seam_rows_meta, %w1111, %seam_part, %t4613) : [index](index, buffer, view<452984832xi8>, buffer, buffer)
+  kernel.launch @nemo_select[%seam_draws](%seam_draws, %seam_rows_meta, %seam_part, %t4613, %outputs) : [index](index, buffer, buffer, buffer, buffer)
   kernel.launch @ctx_single(%t4613, %metadata, %residual) : (buffer, buffer, buffer)
 
   command.return

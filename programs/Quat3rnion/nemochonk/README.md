@@ -134,6 +134,23 @@ root. Restart with the same cache and repeat with `--restore DIGEST`, using
 the response digest printed on the first run. Use `--lanes` instead of
 `--restore` to check four independent conversations.
 
+## Sampling
+
+The package applies `temperature`, `top_p`, `top_k` and `seed`. The default
+is greedy: `temperature` 0 takes the best token and ignores the rest.
+Sampling uses the Gumbel-max method over the whole vocabulary. `top_k`, or
+`top_p` below 1, limits the draw to at most 64 candidates. The noise depends
+on the seed and the token's position, so drafted tokens follow the same
+settings and draws as plain decoding. The drafter uses the same noise, so
+sampling does not reject a draft only because it was not the likeliest token.
+`min_p` and the penalties are parsed but not applied.
+
+With numpy and `hrx-loom==0.3.0` installed, run
+`python3 tools/test-nemochonk-draw.py` from the repository root to check the
+kernels without a GPU. To check an idle server, run
+`python3 tools/test-nemochonk-sampling.py --port 18731`, then again with
+`--lanes`.
+
 ## Prepare a local package
 
 For ready-to-use weights, follow the [installer instructions](../../../README.md#install-and-run-a-program).
@@ -283,8 +300,8 @@ for the isolated layer comparison.
 ### Earlier token-mode measurements
 
 These measurements use the previous token-mode setup, not the native chat policy.
-Halogen 0.23.8, Radeon 8060S (gfx1151, 125 GiB UMA), greedy (`temperature = 0`)
-and sampling (`--sampler=1`), uncached requests, `rows = 4`,
+Halogen 0.23.8, Radeon 8060S (gfx1151, 125 GiB UMA), greedy
+decoding, uncached requests, `rows = 4`,
 `context_capacity = 1,048,576`, `draft_depth = 7` (hybrid 6-gram + MTP),
 31-file in-place coalesced weights (`65.5 GiB`, **79 GiB total memory used /
 45 GiB available** after load).
@@ -320,8 +337,9 @@ Each cell is **prefill / decode** in tokens/s on Halogen 0.23.8 (`rows = 4`,
   cross-lane interference.
 - **1,024-token prefill chunk seam:** 4/4 passkeys retrieved cleanly across
   multi-chunk boundaries (`1,466–1,496` tokens).
-- **Sampling (`--sampler=1`):** Verified both greedy (`temperature = 0`) and
-  sampled (`temperature = 0.7`) completions.
+- **Sampling:** Requests at `temperature = 0` and `temperature = 0.7`
+  completed. This version ignored the temperature, so all of its results are
+  greedy.
 
 See [provenance](provenance.json) and
 [attention credits](variants/wmma_attention_src/CREDITS.md).
