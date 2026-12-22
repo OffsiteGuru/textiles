@@ -82562,8 +82562,183 @@ func.def inline @nemo_short_id(%carry: buffer, %row: index, %entry: index) -> (i
 
 // The drafter's token. At temperature 0 it is the best one. Otherwise it is the winner of the race that @nemo_select
 // runs for the first verified row: same seed, position, ids and noise. So a draft is accepted whenever the drafter's
-// scores are close enough, not only when the draw is the most likely token. A winner outside top_k or top_p rules out
-// every entry ranked below it, so the race repeats among the better ones. The best entry is always inside.
+// scores are close enough, not only when the draw is the most likely token. Shortlist entries are in vocabulary
+// order, so smaller entries win logit ties. Use the mapped vocabulary id for noise, not the entry number.
+func.def inline @nemo_short_pick(%meta: buffer, %logits: buffer, %tokens: buffer, %carry: buffer, %local: buffer, %s: index, %lane: index, %r32: i32) {
+  %o = index.constant 0 : offset
+  %o16 = index.constant 16 : offset
+  %z32 = scalar.constant 0 : i32
+  %stride = index.constant 188416 : offset
+  %base = index.scale %s, %stride : index, offset -> offset
+  %x = buffer.view %logits[%base] : buffer -> view<47104xf32>
+  %recs = buffer.view %meta[%o16] : buffer -> view<4x9xi32>
+  %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
+  %row = index.cast %rb : i32 to index
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 47104 : index
+  %lanes = index.constant 512 : index
+  %floor = scalar.constant -8388608 : i32
+  %init = scalar.bitcast %floor : i32 to f32
+  %none = scalar.constant 47104 : i32
+  %one32 = scalar.constant 1 : i32
+  %zero = scalar.constant 0.0 : f32
+  %one = scalar.constant 1.0 : f32
+  %peak, %token = scf.for %i = [%lane to %end step %lanes](%hi = %init : f32, %id = %z32 : i32) -> (f32, i32) {
+    %e = index.assume %i [range(%i, 0, 47103)] : index
+    %v = view.load %x[%e] : view<47104xf32> -> f32
+    %idx = index.cast %e : index to i32
+    %better = scalar.cmpf ogt, %v, %hi : f32
+    %best = scf.select %better, %idx, %id : i32
+    %top = scalar.maxnumf %hi, %v : f32
+    scf.yield %top, %best : f32, i32
+  }
+  %max_v = kernel.workgroup.reduce<maxnumf> %peak : f32
+  %tied = scalar.cmpf oeq, %peak, %max_v : f32
+  %cand = scf.select %tied, %token, %none : i32
+  %greedy = kernel.workgroup.reduce<minsi> %cand : i32
+  %first = index.cmp eq, %lane, %begin : index
+  %temperature_bits = view.load %recs[%s, 2] : view<4x9xi32> -> i32
+  %temperature = scalar.bitcast %temperature_bits : i32 to f32
+  %warm = scalar.cmpf ogt, %temperature, %zero : f32
+  %winner = scf.if %warm -> (i32) {
+    %seed = view.load %recs[%s, 8] : view<4x9xi32> -> i32
+    %start = view.load %recs[%s, 1] : view<4x9xi32> -> i32
+    %position = scalar.addi %start, %one32 : i32
+    %position_mix = func.call @nemo_mix(%position) : (i32) -> (i32)
+    %seeded = scalar.xori %seed, %position_mix : i32
+    %key = func.call @nemo_mix(%seeded) : (i32) -> (i32)
+    %top_p_bits = view.load %recs[%s, 5] : view<4x9xi32> -> i32
+    %top_p = scalar.bitcast %top_p_bits : i32 to f32
+    // Hosts keep request bits in the top four bits of top_k.
+    %k_word = view.load %recs[%s, 7] : view<4x9xi32> -> i32
+    %k_mask = scalar.constant 268435455 : i32
+    %k_given = scalar.andi %k_word, %k_mask : i32
+    %k_off = scalar.cmpi eq, %k_given, %z32 : i32
+    %p_off = scalar.cmpf oge, %top_p, %one : f32
+    %open = scalar.andi %k_off, %p_off : i1
+    %c64 = scalar.constant 64 : i32
+    %k_small = scalar.minsi %k_given, %c64 : i32
+    %k_max = scf.select %k_off, %c64, %k_small : i32
+    %drawn = scf.if %open -> (i32) {
+      %lane_sum, %lane_at = scf.for %i = [%lane to %end step %lanes](%hi = %init : f32, %at = %none : i32) -> (f32, i32) {
+        %e = index.assume %i [range(%i, 0, 47103)] : index
+        %v = view.load %x[%e] : view<47104xf32> -> f32
+        %idx = index.cast %e : index to i32
+        %id = func.call @nemo_short_id(%carry, %row, %e) : (buffer, index, index) -> (i32)
+        %scaled = func.call @nemo_scaled(%v, %max_v, %temperature) : (f32, f32, f32) -> (f32)
+        %noise = func.call @nemo_noise(%key, %id) : (i32, i32) -> (f32)
+        %sum = scalar.addf %scaled, %noise : f32
+        %take = scalar.cmpf ogt, %sum, %hi : f32
+        %hi_out = scf.select %take, %sum, %hi : f32
+        %at_out = scf.select %take, %idx, %at : i32
+        scf.yield %hi_out, %at_out : f32, i32
+      }
+      %race_sum = kernel.workgroup.reduce<maxnumf> %lane_sum : f32
+      %race_tied = scalar.cmpf oeq, %lane_sum, %race_sum : f32
+      %race_cand = scf.select %race_tied, %lane_at, %none : i32
+      %race_at = kernel.workgroup.reduce<minsi> %race_cand : i32
+      scf.yield %race_at : i32
+    } else {
+      // Keep each lane's maximum. After each pick only its stripe (92 entries) needs a new maximum.
+      %k_bound = scalar.assume %k_max [range(%k_max, 1, 64)] : i32
+      %k = index.cast %k_bound : i32 to index
+      %length = index.div %end, %lanes : index
+      %offset = index.constant 256 : offset
+      %picks = buffer.view %local[%o] : buffer -> view<64xi32>
+      %before = buffer.view %local[%offset] : buffer -> view<64xf32>
+      scf.if %first {
+        view.store %greedy, %picks[0] : i32, view<64xi32>
+        view.store %zero, %before[0] : f32, view<64xf32>
+      }
+      %last_peak, %last_token, %last_top, %last_id, %total = scf.for %r = [%step to %k step %step](%stripe_v = %peak : f32, %stripe_id = %token : i32, %top = %max_v : f32, %top_id = %greedy : i32, %mass = %one : f32) -> (f32, i32, f32, i32, f32) {
+        %bounded = scalar.assume %top_id [range(%top_id, 0, 47103)] : i32
+        %previous = index.cast %bounded : i32 to index
+        %owner = index.rem %previous, %lanes : index
+        %rest, %rest_id = scf.for %j = [%lane to %length step %lanes](%hi = %init : f32, %at = %none : i32) -> (f32, i32) {
+          %base_j = index.mul %j, %lanes : index
+          %i = index.add %base_j, %owner : index
+          %e = index.assume %i [range(%i, 0, 47103)] : index
+          %v = view.load %x[%e] : view<47104xf32> -> f32
+          %idx = index.cast %e : index to i32
+          %below = scalar.cmpf olt, %v, %top : f32
+          %tie = scalar.cmpf oeq, %v, %top : f32
+          %later = scalar.cmpi sgt, %idx, %top_id : i32
+          %tie_later = scalar.andi %tie, %later : i1
+          %left = scalar.ori %below, %tie_later : i1
+          %higher = scalar.cmpf ogt, %v, %hi : f32
+          %take = scalar.andi %left, %higher : i1
+          %next_hi = scf.select %take, %v, %hi : f32
+          %next_at = scf.select %take, %idx, %at : i32
+          scf.yield %next_hi, %next_at : f32, i32
+        }
+        %replacement = kernel.workgroup.reduce<maxnumf> %rest : f32
+        %match = scalar.cmpf oeq, %rest, %replacement : f32
+        %candidate = scf.select %match, %rest_id, %none : i32
+        %replacement_id = kernel.workgroup.reduce<minsi> %candidate : i32
+        %mine = index.cmp eq, %lane, %owner : index
+        %next_v = scf.select %mine, %replacement, %stripe_v : f32
+        %next_id = scf.select %mine, %replacement_id, %stripe_id : i32
+        %best = kernel.workgroup.reduce<maxnumf> %next_v : f32
+        %won = scalar.cmpf oeq, %next_v, %best : f32
+        %winning = scf.select %won, %next_id, %none : i32
+        %best_id = kernel.workgroup.reduce<minsi> %winning : i32
+        scf.if %first {
+          %rank = index.assume %r [range(%r, 0, 63)] : index
+          view.store %best_id, %picks[%rank] : i32, view<64xi32>
+          view.store %mass, %before[%rank] : f32, view<64xf32>
+        }
+        %scaled = func.call @nemo_scaled(%best, %max_v, %temperature) : (f32, f32, f32) -> (f32)
+        %weight = scalar.expf<afn> %scaled : f32
+        %next_mass = scalar.addf %mass, %weight : f32
+        scf.yield %next_v, %next_id, %best, %best_id, %next_mass : f32, i32, f32, i32, f32
+      }
+      // As in @nemo_select, top_p uses only the mass of the k picks. Race the prefix that reaches that share.
+      %picked = scf.if %first -> (i32) {
+        %share = scalar.mulf %top_p, %total : f32
+        %high, %pick = scf.for %r = [%begin to %k step %step](%hi = %init : f32, %at = %greedy : i32) -> (f32, i32) {
+          %rank = index.assume %r [range(%r, 0, 63)] : index
+          %mass = view.load %before[%rank] : view<64xf32> -> f32
+          %idx = view.load %picks[%rank] : view<64xi32> -> i32
+          %bounded = scalar.assume %idx [range(%idx, 0, 47103)] : i32
+          %e = index.cast %bounded : i32 to index
+          %v = view.load %x[%e] : view<47104xf32> -> f32
+          %id = func.call @nemo_short_id(%carry, %row, %e) : (buffer, index, index) -> (i32)
+          %scaled = func.call @nemo_scaled(%v, %max_v, %temperature) : (f32, f32, f32) -> (f32)
+          %noise = func.call @nemo_noise(%key, %id) : (i32, i32) -> (f32)
+          %sum = scalar.addf %scaled, %noise : f32
+          %kept = scalar.cmpf olt, %mass, %share : f32
+          %higher = scalar.cmpf ogt, %sum, %hi : f32
+          %take = scalar.andi %kept, %higher : i1
+          %next_hi = scf.select %take, %sum, %hi : f32
+          %next_at = scf.select %take, %idx, %at : i32
+          scf.yield %next_hi, %next_at : f32, i32
+        }
+        scf.yield %pick : i32
+      } else {
+        scf.yield %none : i32
+      }
+      scf.yield %picked : i32
+    }
+    scf.yield %drawn : i32
+  } else {
+    scf.yield %greedy : i32
+  }
+  scf.if %first {
+    %winner_b = scalar.assume %winner [range(%winner, 0, 47103)] : i32
+    %entry = index.cast %winner_b : i32 to index
+    %mapped = func.call @nemo_short_id(%carry, %row, %entry) : (buffer, index, index) -> (i32)
+    %cur32 = view.load %recs[%s, 4] : view<4x9xi32> -> i32
+    %dst32 = scalar.addi %cur32, %one32 : i32
+    %dstb = scalar.assume %dst32 [range(%dst32, 0, 4095)] : i32
+    %dst_i = index.cast %dstb : i32 to index
+    %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
+    %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
+    view.store %mapped, %write_id[0] : i32, view<1xi32>
+  }
+  func.return
+}
+
 kernel.def export("mtp_short_pick_1") @mtp_short_pick_1() {
   %c1 = index.constant 1 : index
   %gy = index.constant 1 : index
@@ -82571,7 +82746,8 @@ kernel.def export("mtp_short_pick_1") @mtp_short_pick_1() {
   kernel.launch.config workgroups(%c1, %gy, %c1) workgroup_size(%lanes, %c1, %c1) : index
 } launch(%meta: buffer, %row_of_tok: buffer, %logits: buffer, %tokens: buffer, %carry: buffer) {
   %o = index.constant 0 : offset
-  %o16 = index.constant 16 : offset
+  %bytes = index.constant 512 : offset
+  %local = buffer.alloca<workgroup> align(16) %bytes : buffer
   %s = kernel.workgroup.id<y> : index
   %lane = kernel.workitem.id<x> : index
   %rows = buffer.view %row_of_tok[%o] : buffer -> view<1xi32>
@@ -82579,154 +82755,7 @@ kernel.def export("mtp_short_pick_1") @mtp_short_pick_1() {
   %z32 = scalar.constant 0 : i32
   %active = scalar.cmpi sge, %r32, %z32 : i32
   scf.if %active {
-    %x = buffer.view %logits[%o] : buffer -> view<1x47104xf32>
-    %recs = buffer.view %meta[%o16] : buffer -> view<4x9xi32>
-    %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
-    %row = index.cast %rb : i32 to index
-    %begin = index.constant 0 : index
-    %step = index.constant 1 : index
-    %end = index.constant 47104 : index
-    %lanes = index.constant 512 : index
-    %floor = scalar.constant -8388608 : i32
-    %init = scalar.bitcast %floor : i32 to f32
-    %none = scalar.constant 47104 : i32
-    %one32 = scalar.constant 1 : i32
-    %zero = scalar.constant 0.0 : f32
-    %one = scalar.constant 1.0 : f32
-    %peak, %token = scf.for %i = [%lane to %end step %lanes](%hi = %init : f32, %id = %z32 : i32) -> (f32, i32) {
-      %e = index.assume %i [range(%i, 0, 47103)] : index
-      %v = view.load %x[%s, %e] : view<1x47104xf32> -> f32
-      %idx = index.cast %e : index to i32
-      %better = scalar.cmpf ogt, %v, %hi : f32
-      %best = scf.select %better, %idx, %id : i32
-      %top = scalar.maxnumf %hi, %v : f32
-      scf.yield %top, %best : f32, i32
-    }
-    %max_v = kernel.workgroup.reduce<maxnumf> %peak : f32
-    %tied = scalar.cmpf oeq, %peak, %max_v : f32
-    %cand = scf.select %tied, %token, %none : i32
-    %greedy = kernel.workgroup.reduce<minsi> %cand : i32
-    %temperature_bits = view.load %recs[%s, 2] : view<4x9xi32> -> i32
-    %temperature = scalar.bitcast %temperature_bits : i32 to f32
-    %warm = scalar.cmpf ogt, %temperature, %zero : f32
-    %winner = scf.if %warm -> (i32) {
-      %seed = view.load %recs[%s, 8] : view<4x9xi32> -> i32
-      %start = view.load %recs[%s, 1] : view<4x9xi32> -> i32
-      %position = scalar.addi %start, %one32 : i32
-      %position_mix = func.call @nemo_mix(%position) : (i32) -> (i32)
-      %seeded = scalar.xori %seed, %position_mix : i32
-      %key = func.call @nemo_mix(%seeded) : (i32) -> (i32)
-      %top_p_bits = view.load %recs[%s, 5] : view<4x9xi32> -> i32
-      %top_p = scalar.bitcast %top_p_bits : i32 to f32
-      // Hosts keep request bits in the top four bits of top_k.
-      %k_word = view.load %recs[%s, 7] : view<4x9xi32> -> i32
-      %k_mask = scalar.constant 268435455 : i32
-      %k_given = scalar.andi %k_word, %k_mask : i32
-      %k_off = scalar.cmpi eq, %k_given, %z32 : i32
-      %p_off = scalar.cmpf oge, %top_p, %one : f32
-      %open = scalar.andi %k_off, %p_off : i1
-      %c64 = scalar.constant 64 : i32
-      %k_small = scalar.minsi %k_given, %c64 : i32
-      %k_max = scf.select %k_off, %c64, %k_small : i32
-      %k_limit = scalar.sitofp %k_max : i32 to f32
-      %lane_total = scf.for %i = [%lane to %end step %lanes](%sum = %zero : f32) -> (f32) {
-        %e = index.assume %i [range(%i, 0, 47103)] : index
-        %v = view.load %x[%s, %e] : view<1x47104xf32> -> f32
-        %scaled = func.call @nemo_scaled(%v, %max_v, %temperature) : (f32, f32, f32) -> (f32)
-        %weight = scalar.expf<afn> %scaled : f32
-        %next = scalar.addf %sum, %weight : f32
-        scf.yield %next : f32
-      }
-      %total = kernel.workgroup.reduce<addf> %lane_total : f32
-      %share = scalar.mulf %top_p, %total : f32
-      %rounds = index.constant 16 : index
-      %searching = scalar.cmpi eq, %z32, %z32 : i32
-      %found = scalar.cmpi ne, %z32, %z32 : i32
-      // Entries still in the race score above %low, or equal it with a smaller entry number than %low_at.
-      %drawn, %last_low, %last_at, %last_open = scf.for %r = [%begin to %rounds step %step](%pick = %greedy : i32, %low = %init : f32, %low_at = %z32 : i32, %todo = %searching : i1) -> (i32, f32, i32, i1) {
-        %next_pick, %next_low, %next_at, %next_todo = scf.if %todo -> (i32, f32, i32, i1) {
-          %lane_sum, %lane_at, %lane_v = scf.for %i = [%lane to %end step %lanes](%hi = %init : f32, %at = %none : i32, %at_v = %init : f32) -> (f32, i32, f32) {
-            %e = index.assume %i [range(%i, 0, 47103)] : index
-            %v = view.load %x[%s, %e] : view<1x47104xf32> -> f32
-            %idx = index.cast %e : index to i32
-            %id = func.call @nemo_short_id(%carry, %row, %e) : (buffer, index, index) -> (i32)
-            %scaled = func.call @nemo_scaled(%v, %max_v, %temperature) : (f32, f32, f32) -> (f32)
-            %noise = func.call @nemo_noise(%key, %id) : (i32, i32) -> (f32)
-            %sum = scalar.addf %scaled, %noise : f32
-            %over = scalar.cmpf ogt, %v, %low : f32
-            %level = scalar.cmpf oeq, %v, %low : f32
-            %ahead = scalar.cmpi slt, %idx, %low_at : i32
-            %level_ahead = scalar.andi %level, %ahead : i1
-            %racing = scalar.ori %over, %level_ahead : i1
-            %higher = scalar.cmpf ogt, %sum, %hi : f32
-            %take = scalar.andi %racing, %higher : i1
-            %hi_out = scf.select %take, %sum, %hi : f32
-            %at_out = scf.select %take, %idx, %at : i32
-            %v_out = scf.select %take, %v, %at_v : f32
-            scf.yield %hi_out, %at_out, %v_out : f32, i32, f32
-          }
-          %race_sum = kernel.workgroup.reduce<maxnumf> %lane_sum : f32
-          %race_tied = scalar.cmpf oeq, %lane_sum, %race_sum : f32
-          %race_cand = scf.select %race_tied, %lane_at, %none : i32
-          %race_at = kernel.workgroup.reduce<minsi> %race_cand : i32
-          %race_mine = scalar.cmpi eq, %race_at, %lane_at : i32
-          %race_lane_v = scf.select %race_mine, %lane_v, %init : f32
-          %race_v = kernel.workgroup.reduce<maxnumf> %race_lane_v : f32
-          %inside = scf.if %open -> (i1) {
-            scf.yield %searching : i1
-          } else {
-            // Count and weigh the entries ranked above the winner.
-            %lane_rank, %lane_mass = scf.for %i = [%lane to %end step %lanes](%n = %zero : f32, %mass = %zero : f32) -> (f32, f32) {
-              %e = index.assume %i [range(%i, 0, 47103)] : index
-              %v = view.load %x[%s, %e] : view<1x47104xf32> -> f32
-              %idx = index.cast %e : index to i32
-              %over = scalar.cmpf ogt, %v, %race_v : f32
-              %level = scalar.cmpf oeq, %v, %race_v : f32
-              %ahead = scalar.cmpi slt, %idx, %race_at : i32
-              %level_ahead = scalar.andi %level, %ahead : i1
-              %above = scalar.ori %over, %level_ahead : i1
-              %scaled = func.call @nemo_scaled(%v, %max_v, %temperature) : (f32, f32, f32) -> (f32)
-              %weight = scalar.expf<afn> %scaled : f32
-              %add_n = scf.select %above, %one, %zero : f32
-              %add_mass = scf.select %above, %weight, %zero : f32
-              %n_out = scalar.addf %n, %add_n : f32
-              %mass_out = scalar.addf %mass, %add_mass : f32
-              scf.yield %n_out, %mass_out : f32, f32
-            }
-            %rank = kernel.workgroup.reduce<addf> %lane_rank : f32
-            %mass = kernel.workgroup.reduce<addf> %lane_mass : f32
-            %first_rank = scalar.cmpf oeq, %rank, %zero : f32
-            %in_k = scalar.cmpf olt, %rank, %k_limit : f32
-            %in_p = scalar.cmpf olt, %mass, %share : f32
-            %in_both = scalar.andi %in_k, %in_p : i1
-            %ok = scalar.ori %first_rank, %in_both : i1
-            scf.yield %ok : i1
-          }
-          %result = scf.select %inside, %race_at, %greedy : i32
-          %again = scf.select %inside, %found, %searching : i1
-          scf.yield %result, %race_v, %race_at, %again : i32, f32, i32, i1
-        } else {
-          scf.yield %pick, %low, %low_at, %todo : i32, f32, i32, i1
-        }
-        scf.yield %next_pick, %next_low, %next_at, %next_todo : i32, f32, i32, i1
-      }
-      scf.yield %drawn : i32
-    } else {
-      scf.yield %greedy : i32
-    }
-    %first = index.cmp eq, %lane, %begin : index
-    scf.if %first {
-      %winner_b = scalar.assume %winner [range(%winner, 0, 47103)] : i32
-      %entry = index.cast %winner_b : i32 to index
-      %mapped = func.call @nemo_short_id(%carry, %row, %entry) : (buffer, index, index) -> (i32)
-      %cur32 = view.load %recs[%s, 4] : view<4x9xi32> -> i32
-      %dst32 = scalar.addi %cur32, %one32 : i32
-      %dstb = scalar.assume %dst32 [range(%dst32, 0, 4095)] : i32
-      %dst_i = index.cast %dstb : i32 to index
-      %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
-      %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
-      view.store %mapped, %write_id[0] : i32, view<1xi32>
-    }
+    func.call @nemo_short_pick(%meta, %logits, %tokens, %carry, %local, %s, %lane, %r32) : (buffer, buffer, buffer, buffer, buffer, index, index, i32)
   }
   kernel.return
 }
@@ -90785,7 +90814,8 @@ kernel.def export("mtp_short_pick_2") @mtp_short_pick_2() {
   kernel.launch.config workgroups(%c1, %gy, %c1) workgroup_size(%lanes, %c1, %c1) : index
 } launch(%meta: buffer, %row_of_tok: buffer, %logits: buffer, %tokens: buffer, %carry: buffer) {
   %o = index.constant 0 : offset
-  %o16 = index.constant 16 : offset
+  %bytes = index.constant 512 : offset
+  %local = buffer.alloca<workgroup> align(16) %bytes : buffer
   %s = kernel.workgroup.id<y> : index
   %lane = kernel.workitem.id<x> : index
   %rows = buffer.view %row_of_tok[%o] : buffer -> view<2xi32>
@@ -90793,154 +90823,7 @@ kernel.def export("mtp_short_pick_2") @mtp_short_pick_2() {
   %z32 = scalar.constant 0 : i32
   %active = scalar.cmpi sge, %r32, %z32 : i32
   scf.if %active {
-    %x = buffer.view %logits[%o] : buffer -> view<2x47104xf32>
-    %recs = buffer.view %meta[%o16] : buffer -> view<4x9xi32>
-    %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
-    %row = index.cast %rb : i32 to index
-    %begin = index.constant 0 : index
-    %step = index.constant 1 : index
-    %end = index.constant 47104 : index
-    %lanes = index.constant 512 : index
-    %floor = scalar.constant -8388608 : i32
-    %init = scalar.bitcast %floor : i32 to f32
-    %none = scalar.constant 47104 : i32
-    %one32 = scalar.constant 1 : i32
-    %zero = scalar.constant 0.0 : f32
-    %one = scalar.constant 1.0 : f32
-    %peak, %token = scf.for %i = [%lane to %end step %lanes](%hi = %init : f32, %id = %z32 : i32) -> (f32, i32) {
-      %e = index.assume %i [range(%i, 0, 47103)] : index
-      %v = view.load %x[%s, %e] : view<2x47104xf32> -> f32
-      %idx = index.cast %e : index to i32
-      %better = scalar.cmpf ogt, %v, %hi : f32
-      %best = scf.select %better, %idx, %id : i32
-      %top = scalar.maxnumf %hi, %v : f32
-      scf.yield %top, %best : f32, i32
-    }
-    %max_v = kernel.workgroup.reduce<maxnumf> %peak : f32
-    %tied = scalar.cmpf oeq, %peak, %max_v : f32
-    %cand = scf.select %tied, %token, %none : i32
-    %greedy = kernel.workgroup.reduce<minsi> %cand : i32
-    %temperature_bits = view.load %recs[%s, 2] : view<4x9xi32> -> i32
-    %temperature = scalar.bitcast %temperature_bits : i32 to f32
-    %warm = scalar.cmpf ogt, %temperature, %zero : f32
-    %winner = scf.if %warm -> (i32) {
-      %seed = view.load %recs[%s, 8] : view<4x9xi32> -> i32
-      %start = view.load %recs[%s, 1] : view<4x9xi32> -> i32
-      %position = scalar.addi %start, %one32 : i32
-      %position_mix = func.call @nemo_mix(%position) : (i32) -> (i32)
-      %seeded = scalar.xori %seed, %position_mix : i32
-      %key = func.call @nemo_mix(%seeded) : (i32) -> (i32)
-      %top_p_bits = view.load %recs[%s, 5] : view<4x9xi32> -> i32
-      %top_p = scalar.bitcast %top_p_bits : i32 to f32
-      // Hosts keep request bits in the top four bits of top_k.
-      %k_word = view.load %recs[%s, 7] : view<4x9xi32> -> i32
-      %k_mask = scalar.constant 268435455 : i32
-      %k_given = scalar.andi %k_word, %k_mask : i32
-      %k_off = scalar.cmpi eq, %k_given, %z32 : i32
-      %p_off = scalar.cmpf oge, %top_p, %one : f32
-      %open = scalar.andi %k_off, %p_off : i1
-      %c64 = scalar.constant 64 : i32
-      %k_small = scalar.minsi %k_given, %c64 : i32
-      %k_max = scf.select %k_off, %c64, %k_small : i32
-      %k_limit = scalar.sitofp %k_max : i32 to f32
-      %lane_total = scf.for %i = [%lane to %end step %lanes](%sum = %zero : f32) -> (f32) {
-        %e = index.assume %i [range(%i, 0, 47103)] : index
-        %v = view.load %x[%s, %e] : view<2x47104xf32> -> f32
-        %scaled = func.call @nemo_scaled(%v, %max_v, %temperature) : (f32, f32, f32) -> (f32)
-        %weight = scalar.expf<afn> %scaled : f32
-        %next = scalar.addf %sum, %weight : f32
-        scf.yield %next : f32
-      }
-      %total = kernel.workgroup.reduce<addf> %lane_total : f32
-      %share = scalar.mulf %top_p, %total : f32
-      %rounds = index.constant 16 : index
-      %searching = scalar.cmpi eq, %z32, %z32 : i32
-      %found = scalar.cmpi ne, %z32, %z32 : i32
-      // Entries still in the race score above %low, or equal it with a smaller entry number than %low_at.
-      %drawn, %last_low, %last_at, %last_open = scf.for %r = [%begin to %rounds step %step](%pick = %greedy : i32, %low = %init : f32, %low_at = %z32 : i32, %todo = %searching : i1) -> (i32, f32, i32, i1) {
-        %next_pick, %next_low, %next_at, %next_todo = scf.if %todo -> (i32, f32, i32, i1) {
-          %lane_sum, %lane_at, %lane_v = scf.for %i = [%lane to %end step %lanes](%hi = %init : f32, %at = %none : i32, %at_v = %init : f32) -> (f32, i32, f32) {
-            %e = index.assume %i [range(%i, 0, 47103)] : index
-            %v = view.load %x[%s, %e] : view<2x47104xf32> -> f32
-            %idx = index.cast %e : index to i32
-            %id = func.call @nemo_short_id(%carry, %row, %e) : (buffer, index, index) -> (i32)
-            %scaled = func.call @nemo_scaled(%v, %max_v, %temperature) : (f32, f32, f32) -> (f32)
-            %noise = func.call @nemo_noise(%key, %id) : (i32, i32) -> (f32)
-            %sum = scalar.addf %scaled, %noise : f32
-            %over = scalar.cmpf ogt, %v, %low : f32
-            %level = scalar.cmpf oeq, %v, %low : f32
-            %ahead = scalar.cmpi slt, %idx, %low_at : i32
-            %level_ahead = scalar.andi %level, %ahead : i1
-            %racing = scalar.ori %over, %level_ahead : i1
-            %higher = scalar.cmpf ogt, %sum, %hi : f32
-            %take = scalar.andi %racing, %higher : i1
-            %hi_out = scf.select %take, %sum, %hi : f32
-            %at_out = scf.select %take, %idx, %at : i32
-            %v_out = scf.select %take, %v, %at_v : f32
-            scf.yield %hi_out, %at_out, %v_out : f32, i32, f32
-          }
-          %race_sum = kernel.workgroup.reduce<maxnumf> %lane_sum : f32
-          %race_tied = scalar.cmpf oeq, %lane_sum, %race_sum : f32
-          %race_cand = scf.select %race_tied, %lane_at, %none : i32
-          %race_at = kernel.workgroup.reduce<minsi> %race_cand : i32
-          %race_mine = scalar.cmpi eq, %race_at, %lane_at : i32
-          %race_lane_v = scf.select %race_mine, %lane_v, %init : f32
-          %race_v = kernel.workgroup.reduce<maxnumf> %race_lane_v : f32
-          %inside = scf.if %open -> (i1) {
-            scf.yield %searching : i1
-          } else {
-            // Count and weigh the entries ranked above the winner.
-            %lane_rank, %lane_mass = scf.for %i = [%lane to %end step %lanes](%n = %zero : f32, %mass = %zero : f32) -> (f32, f32) {
-              %e = index.assume %i [range(%i, 0, 47103)] : index
-              %v = view.load %x[%s, %e] : view<2x47104xf32> -> f32
-              %idx = index.cast %e : index to i32
-              %over = scalar.cmpf ogt, %v, %race_v : f32
-              %level = scalar.cmpf oeq, %v, %race_v : f32
-              %ahead = scalar.cmpi slt, %idx, %race_at : i32
-              %level_ahead = scalar.andi %level, %ahead : i1
-              %above = scalar.ori %over, %level_ahead : i1
-              %scaled = func.call @nemo_scaled(%v, %max_v, %temperature) : (f32, f32, f32) -> (f32)
-              %weight = scalar.expf<afn> %scaled : f32
-              %add_n = scf.select %above, %one, %zero : f32
-              %add_mass = scf.select %above, %weight, %zero : f32
-              %n_out = scalar.addf %n, %add_n : f32
-              %mass_out = scalar.addf %mass, %add_mass : f32
-              scf.yield %n_out, %mass_out : f32, f32
-            }
-            %rank = kernel.workgroup.reduce<addf> %lane_rank : f32
-            %mass = kernel.workgroup.reduce<addf> %lane_mass : f32
-            %first_rank = scalar.cmpf oeq, %rank, %zero : f32
-            %in_k = scalar.cmpf olt, %rank, %k_limit : f32
-            %in_p = scalar.cmpf olt, %mass, %share : f32
-            %in_both = scalar.andi %in_k, %in_p : i1
-            %ok = scalar.ori %first_rank, %in_both : i1
-            scf.yield %ok : i1
-          }
-          %result = scf.select %inside, %race_at, %greedy : i32
-          %again = scf.select %inside, %found, %searching : i1
-          scf.yield %result, %race_v, %race_at, %again : i32, f32, i32, i1
-        } else {
-          scf.yield %pick, %low, %low_at, %todo : i32, f32, i32, i1
-        }
-        scf.yield %next_pick, %next_low, %next_at, %next_todo : i32, f32, i32, i1
-      }
-      scf.yield %drawn : i32
-    } else {
-      scf.yield %greedy : i32
-    }
-    %first = index.cmp eq, %lane, %begin : index
-    scf.if %first {
-      %winner_b = scalar.assume %winner [range(%winner, 0, 47103)] : i32
-      %entry = index.cast %winner_b : i32 to index
-      %mapped = func.call @nemo_short_id(%carry, %row, %entry) : (buffer, index, index) -> (i32)
-      %cur32 = view.load %recs[%s, 4] : view<4x9xi32> -> i32
-      %dst32 = scalar.addi %cur32, %one32 : i32
-      %dstb = scalar.assume %dst32 [range(%dst32, 0, 4095)] : i32
-      %dst_i = index.cast %dstb : i32 to index
-      %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
-      %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
-      view.store %mapped, %write_id[0] : i32, view<1xi32>
-    }
+    func.call @nemo_short_pick(%meta, %logits, %tokens, %carry, %local, %s, %lane, %r32) : (buffer, buffer, buffer, buffer, buffer, index, index, i32)
   }
   kernel.return
 }
@@ -92263,7 +92146,8 @@ kernel.def export("mtp_short_pick_4") @mtp_short_pick_4() {
   kernel.launch.config workgroups(%c1, %gy, %c1) workgroup_size(%lanes, %c1, %c1) : index
 } launch(%meta: buffer, %row_of_tok: buffer, %logits: buffer, %tokens: buffer, %carry: buffer) {
   %o = index.constant 0 : offset
-  %o16 = index.constant 16 : offset
+  %bytes = index.constant 512 : offset
+  %local = buffer.alloca<workgroup> align(16) %bytes : buffer
   %s = kernel.workgroup.id<y> : index
   %lane = kernel.workitem.id<x> : index
   %rows = buffer.view %row_of_tok[%o] : buffer -> view<4xi32>
@@ -92271,154 +92155,7 @@ kernel.def export("mtp_short_pick_4") @mtp_short_pick_4() {
   %z32 = scalar.constant 0 : i32
   %active = scalar.cmpi sge, %r32, %z32 : i32
   scf.if %active {
-    %x = buffer.view %logits[%o] : buffer -> view<4x47104xf32>
-    %recs = buffer.view %meta[%o16] : buffer -> view<4x9xi32>
-    %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
-    %row = index.cast %rb : i32 to index
-    %begin = index.constant 0 : index
-    %step = index.constant 1 : index
-    %end = index.constant 47104 : index
-    %lanes = index.constant 512 : index
-    %floor = scalar.constant -8388608 : i32
-    %init = scalar.bitcast %floor : i32 to f32
-    %none = scalar.constant 47104 : i32
-    %one32 = scalar.constant 1 : i32
-    %zero = scalar.constant 0.0 : f32
-    %one = scalar.constant 1.0 : f32
-    %peak, %token = scf.for %i = [%lane to %end step %lanes](%hi = %init : f32, %id = %z32 : i32) -> (f32, i32) {
-      %e = index.assume %i [range(%i, 0, 47103)] : index
-      %v = view.load %x[%s, %e] : view<4x47104xf32> -> f32
-      %idx = index.cast %e : index to i32
-      %better = scalar.cmpf ogt, %v, %hi : f32
-      %best = scf.select %better, %idx, %id : i32
-      %top = scalar.maxnumf %hi, %v : f32
-      scf.yield %top, %best : f32, i32
-    }
-    %max_v = kernel.workgroup.reduce<maxnumf> %peak : f32
-    %tied = scalar.cmpf oeq, %peak, %max_v : f32
-    %cand = scf.select %tied, %token, %none : i32
-    %greedy = kernel.workgroup.reduce<minsi> %cand : i32
-    %temperature_bits = view.load %recs[%s, 2] : view<4x9xi32> -> i32
-    %temperature = scalar.bitcast %temperature_bits : i32 to f32
-    %warm = scalar.cmpf ogt, %temperature, %zero : f32
-    %winner = scf.if %warm -> (i32) {
-      %seed = view.load %recs[%s, 8] : view<4x9xi32> -> i32
-      %start = view.load %recs[%s, 1] : view<4x9xi32> -> i32
-      %position = scalar.addi %start, %one32 : i32
-      %position_mix = func.call @nemo_mix(%position) : (i32) -> (i32)
-      %seeded = scalar.xori %seed, %position_mix : i32
-      %key = func.call @nemo_mix(%seeded) : (i32) -> (i32)
-      %top_p_bits = view.load %recs[%s, 5] : view<4x9xi32> -> i32
-      %top_p = scalar.bitcast %top_p_bits : i32 to f32
-      // Hosts keep request bits in the top four bits of top_k.
-      %k_word = view.load %recs[%s, 7] : view<4x9xi32> -> i32
-      %k_mask = scalar.constant 268435455 : i32
-      %k_given = scalar.andi %k_word, %k_mask : i32
-      %k_off = scalar.cmpi eq, %k_given, %z32 : i32
-      %p_off = scalar.cmpf oge, %top_p, %one : f32
-      %open = scalar.andi %k_off, %p_off : i1
-      %c64 = scalar.constant 64 : i32
-      %k_small = scalar.minsi %k_given, %c64 : i32
-      %k_max = scf.select %k_off, %c64, %k_small : i32
-      %k_limit = scalar.sitofp %k_max : i32 to f32
-      %lane_total = scf.for %i = [%lane to %end step %lanes](%sum = %zero : f32) -> (f32) {
-        %e = index.assume %i [range(%i, 0, 47103)] : index
-        %v = view.load %x[%s, %e] : view<4x47104xf32> -> f32
-        %scaled = func.call @nemo_scaled(%v, %max_v, %temperature) : (f32, f32, f32) -> (f32)
-        %weight = scalar.expf<afn> %scaled : f32
-        %next = scalar.addf %sum, %weight : f32
-        scf.yield %next : f32
-      }
-      %total = kernel.workgroup.reduce<addf> %lane_total : f32
-      %share = scalar.mulf %top_p, %total : f32
-      %rounds = index.constant 16 : index
-      %searching = scalar.cmpi eq, %z32, %z32 : i32
-      %found = scalar.cmpi ne, %z32, %z32 : i32
-      // Entries still in the race score above %low, or equal it with a smaller entry number than %low_at.
-      %drawn, %last_low, %last_at, %last_open = scf.for %r = [%begin to %rounds step %step](%pick = %greedy : i32, %low = %init : f32, %low_at = %z32 : i32, %todo = %searching : i1) -> (i32, f32, i32, i1) {
-        %next_pick, %next_low, %next_at, %next_todo = scf.if %todo -> (i32, f32, i32, i1) {
-          %lane_sum, %lane_at, %lane_v = scf.for %i = [%lane to %end step %lanes](%hi = %init : f32, %at = %none : i32, %at_v = %init : f32) -> (f32, i32, f32) {
-            %e = index.assume %i [range(%i, 0, 47103)] : index
-            %v = view.load %x[%s, %e] : view<4x47104xf32> -> f32
-            %idx = index.cast %e : index to i32
-            %id = func.call @nemo_short_id(%carry, %row, %e) : (buffer, index, index) -> (i32)
-            %scaled = func.call @nemo_scaled(%v, %max_v, %temperature) : (f32, f32, f32) -> (f32)
-            %noise = func.call @nemo_noise(%key, %id) : (i32, i32) -> (f32)
-            %sum = scalar.addf %scaled, %noise : f32
-            %over = scalar.cmpf ogt, %v, %low : f32
-            %level = scalar.cmpf oeq, %v, %low : f32
-            %ahead = scalar.cmpi slt, %idx, %low_at : i32
-            %level_ahead = scalar.andi %level, %ahead : i1
-            %racing = scalar.ori %over, %level_ahead : i1
-            %higher = scalar.cmpf ogt, %sum, %hi : f32
-            %take = scalar.andi %racing, %higher : i1
-            %hi_out = scf.select %take, %sum, %hi : f32
-            %at_out = scf.select %take, %idx, %at : i32
-            %v_out = scf.select %take, %v, %at_v : f32
-            scf.yield %hi_out, %at_out, %v_out : f32, i32, f32
-          }
-          %race_sum = kernel.workgroup.reduce<maxnumf> %lane_sum : f32
-          %race_tied = scalar.cmpf oeq, %lane_sum, %race_sum : f32
-          %race_cand = scf.select %race_tied, %lane_at, %none : i32
-          %race_at = kernel.workgroup.reduce<minsi> %race_cand : i32
-          %race_mine = scalar.cmpi eq, %race_at, %lane_at : i32
-          %race_lane_v = scf.select %race_mine, %lane_v, %init : f32
-          %race_v = kernel.workgroup.reduce<maxnumf> %race_lane_v : f32
-          %inside = scf.if %open -> (i1) {
-            scf.yield %searching : i1
-          } else {
-            // Count and weigh the entries ranked above the winner.
-            %lane_rank, %lane_mass = scf.for %i = [%lane to %end step %lanes](%n = %zero : f32, %mass = %zero : f32) -> (f32, f32) {
-              %e = index.assume %i [range(%i, 0, 47103)] : index
-              %v = view.load %x[%s, %e] : view<4x47104xf32> -> f32
-              %idx = index.cast %e : index to i32
-              %over = scalar.cmpf ogt, %v, %race_v : f32
-              %level = scalar.cmpf oeq, %v, %race_v : f32
-              %ahead = scalar.cmpi slt, %idx, %race_at : i32
-              %level_ahead = scalar.andi %level, %ahead : i1
-              %above = scalar.ori %over, %level_ahead : i1
-              %scaled = func.call @nemo_scaled(%v, %max_v, %temperature) : (f32, f32, f32) -> (f32)
-              %weight = scalar.expf<afn> %scaled : f32
-              %add_n = scf.select %above, %one, %zero : f32
-              %add_mass = scf.select %above, %weight, %zero : f32
-              %n_out = scalar.addf %n, %add_n : f32
-              %mass_out = scalar.addf %mass, %add_mass : f32
-              scf.yield %n_out, %mass_out : f32, f32
-            }
-            %rank = kernel.workgroup.reduce<addf> %lane_rank : f32
-            %mass = kernel.workgroup.reduce<addf> %lane_mass : f32
-            %first_rank = scalar.cmpf oeq, %rank, %zero : f32
-            %in_k = scalar.cmpf olt, %rank, %k_limit : f32
-            %in_p = scalar.cmpf olt, %mass, %share : f32
-            %in_both = scalar.andi %in_k, %in_p : i1
-            %ok = scalar.ori %first_rank, %in_both : i1
-            scf.yield %ok : i1
-          }
-          %result = scf.select %inside, %race_at, %greedy : i32
-          %again = scf.select %inside, %found, %searching : i1
-          scf.yield %result, %race_v, %race_at, %again : i32, f32, i32, i1
-        } else {
-          scf.yield %pick, %low, %low_at, %todo : i32, f32, i32, i1
-        }
-        scf.yield %next_pick, %next_low, %next_at, %next_todo : i32, f32, i32, i1
-      }
-      scf.yield %drawn : i32
-    } else {
-      scf.yield %greedy : i32
-    }
-    %first = index.cmp eq, %lane, %begin : index
-    scf.if %first {
-      %winner_b = scalar.assume %winner [range(%winner, 0, 47103)] : i32
-      %entry = index.cast %winner_b : i32 to index
-      %mapped = func.call @nemo_short_id(%carry, %row, %entry) : (buffer, index, index) -> (i32)
-      %cur32 = view.load %recs[%s, 4] : view<4x9xi32> -> i32
-      %dst32 = scalar.addi %cur32, %one32 : i32
-      %dstb = scalar.assume %dst32 [range(%dst32, 0, 4095)] : i32
-      %dst_i = index.cast %dstb : i32 to index
-      %write_at = func.call @packet_offset(%meta, %dst_i) : (buffer, index) -> (offset)
-      %write_id = buffer.view %tokens[%write_at] : buffer -> view<1xi32>
-      view.store %mapped, %write_id[0] : i32, view<1xi32>
-    }
+    func.call @nemo_short_pick(%meta, %logits, %tokens, %carry, %local, %s, %lane, %r32) : (buffer, buffer, buffer, buffer, buffer, index, index, i32)
   }
   kernel.return
 }

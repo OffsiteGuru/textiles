@@ -383,6 +383,37 @@ def drafts(module):
     return total
 
 
+def filtered_drafts(module):
+    """Check the mass after top-k, a long race, and the 64-entry cap with ties."""
+    key = mix(np.uint32(1) ^ mix(np.uint32(1)))
+    order = np.argsort(noise(key, np.arange(18)))
+    # The first 16 noisy winners are all outside the top two.
+    near = -np.arange(18) * 1e-5
+    assert np.all(np.diff(noise(key, order) + near) > 0)
+    # The first 64 tied entries are in one lane. A 75% share keeps 48, not 60.
+    tied = np.r_[512 * np.arange(64), 32256 + np.arange(1, 17)]
+    total = 0
+    for name, ids, scores, k, p in (("mass", [0, 1, 2], [0, -0.1, -0.2], 2, 0.45),
+                                    ("race", order, near, 2, 1.0),
+                                    ("cap", tied, 0, 80, 0.75),
+                                    ("p_only", tied, 0, 0, 0.75)):
+        full = np.full(VOCAB, -1e6, "<f4")
+        full[ids] = scores
+        settings = dict(temperature=1, top_k=k, top_p=p, seed=1)
+        expected = reference(full, record(1, 0, 0, SELECT, **settings))
+        for lanes in (1, 2, 4):
+            words = [record(2, 0, 2 * s, SELECT | SPEC, row=s, **settings) for s in range(lanes)]
+            tokens = np.full(4096 * 8, 7, "<i4")
+            want = tokens.copy()
+            want[1:2 * lanes:2] = expected
+            buffers = dict(meta=meta(words), row=np.arange(lanes, dtype="<i4"), tokens=tokens,
+                           draft_x=np.tile(full[:PREFIX + BANDS], (lanes, 1)), carry=np.zeros((4, BANDS), "<i4"))
+            module.case(f"{name}_{lanes}", buffers,
+                        [(f"mtp_short_pick_{lanes}", [], ["meta", "row", "draft_x", "tokens", "carry"])], dict(tokens=want))
+            total += lanes
+    return total
+
+
 def seam(module):
     words = record(1024, 9, 0, SELECT, 0.5, seed=4)
     module.case("seam", dict(meta=meta([words]), rows=13), [("nemo_seam_row", [], ["meta", "rows"])],
@@ -473,7 +504,7 @@ if __name__ == "__main__":
     parser.add_argument("--device", choices=("host", "amdgpu"), default="host")
     args = parser.parse_args()
     module = Module(args.source.read_text(), args.device)
-    rows, layouts, drafted = draws(module), verify(module), drafts(module)
+    rows, layouts, drafted = draws(module), verify(module), drafts(module) + filtered_drafts(module)
     seam(module)
     check_distribution()
     check_parser(args.source)
