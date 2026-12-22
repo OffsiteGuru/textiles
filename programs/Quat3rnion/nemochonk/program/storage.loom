@@ -1,5 +1,6 @@
-// KV geometry: 1 planes (K and V per attention layer) of pool x 256 bytes (F16 KV heads x head_dim).
-// Recurrent slots: 5744295936 bytes each (gated delta-net / short-conv state of every recurrent layer, then the
+// Paged cache: 64 positions to a page. Each of the 8 sparse attention layers and the drafter has six planes, in this
+// order: K, V and index keys (256, 256 and 128 bytes per position), then their F16 scales (16, 16 and 8).
+// Recurrent slots: 40042496 bytes each (gated delta-net / short-conv state of every recurrent layer, then the
 // 512-byte token ring of the penalty window: gen_llm.py RING_OFFSET).
 
 func.def @allocation(%records: buffer, %slot: index, %bytes: i64, %clear: i64) {
@@ -10,6 +11,49 @@ func.def @allocation(%records: buffer, %slot: index, %bytes: i64, %clear: i64) {
   view.store %bytes, %view[%bounded, 0] : i64, view<11x3xi64>
   view.store %alignment, %view[%bounded, 1] : i64, view<11x3xi64>
   view.store %clear, %view[%bounded, 2] : i64, view<11x3xi64>
+  func.return
+}
+
+// One cache region: a plane of %width bytes per position in each layer, after %before bytes per position.
+func.def @region(%geometry: buffer, %at: offset, %index: index, %allocation: i64, %pool: i64, %layers: i64, %layer_bytes: i64, %before: i64, %width: i64) {
+  %bounded = index.assume %index [range(%index, 0, 5)] : index
+  %records = buffer.view %geometry[%at] : buffer -> view<6x5xi64>
+  %page = scalar.constant 64 : i64
+  %start = scalar.muli %pool, %before : i64
+  %page_bytes = scalar.muli %page, %width : i64
+  view.store %allocation, %records[%bounded, 0] : i64, view<6x5xi64>
+  view.store %start, %records[%bounded, 1] : i64, view<6x5xi64>
+  view.store %layers, %records[%bounded, 2] : i64, view<6x5xi64>
+  view.store %layer_bytes, %records[%bounded, 3] : i64, view<6x5xi64>
+  view.store %page_bytes, %records[%bounded, 4] : i64, view<6x5xi64>
+  func.return
+}
+
+func.def @regions(%geometry: buffer, %at: offset, %allocation: i64, %pool: i64, %layers: i64, %layer_bytes: i64) {
+  %i0 = index.constant 0 : index
+  %before0 = scalar.constant 0 : i64
+  %width0 = scalar.constant 256 : i64
+  func.call @region(%geometry, %at, %i0, %allocation, %pool, %layers, %layer_bytes, %before0, %width0) : (buffer, offset, index, i64, i64, i64, i64, i64, i64)
+  %i1 = index.constant 1 : index
+  %before1 = scalar.constant 256 : i64
+  %width1 = scalar.constant 256 : i64
+  func.call @region(%geometry, %at, %i1, %allocation, %pool, %layers, %layer_bytes, %before1, %width1) : (buffer, offset, index, i64, i64, i64, i64, i64, i64)
+  %i2 = index.constant 2 : index
+  %before2 = scalar.constant 512 : i64
+  %width2 = scalar.constant 128 : i64
+  func.call @region(%geometry, %at, %i2, %allocation, %pool, %layers, %layer_bytes, %before2, %width2) : (buffer, offset, index, i64, i64, i64, i64, i64, i64)
+  %i3 = index.constant 3 : index
+  %before3 = scalar.constant 640 : i64
+  %width3 = scalar.constant 16 : i64
+  func.call @region(%geometry, %at, %i3, %allocation, %pool, %layers, %layer_bytes, %before3, %width3) : (buffer, offset, index, i64, i64, i64, i64, i64, i64)
+  %i4 = index.constant 4 : index
+  %before4 = scalar.constant 656 : i64
+  %width4 = scalar.constant 16 : i64
+  func.call @region(%geometry, %at, %i4, %allocation, %pool, %layers, %layer_bytes, %before4, %width4) : (buffer, offset, index, i64, i64, i64, i64, i64, i64)
+  %i5 = index.constant 5 : index
+  %before5 = scalar.constant 672 : i64
+  %width5 = scalar.constant 8 : i64
+  func.call @region(%geometry, %at, %i5, %allocation, %pool, %layers, %layer_bytes, %before5, %width5) : (buffer, offset, index, i64, i64, i64, i64, i64, i64)
   func.return
 }
 
@@ -35,7 +79,7 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   %padded_token_bytes = scalar.muli %token_slots, %slot_stride : i64
   %progress_offset = scalar.addi %slot_stride, %padded_token_bytes : i64
   %recurrent_offset = scalar.addi %progress_offset, %slot_stride : i64
-  %recurrent_bytes = scalar.constant 5744295936 : i64
+  %recurrent_bytes = scalar.constant 40042496 : i64
   %recurrent_padded = scalar.addi %recurrent_bytes, %alignment_bias : i64
   %recurrent_pages = scalar.divui %recurrent_padded, %slot_stride : i64
   %recurrent_region = scalar.muli %recurrent_pages, %slot_stride : i64
@@ -45,20 +89,20 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   %fork_slots = scalar.addi %twice_rows, %pins : i64
   %slots = scf.select %pinned, %fork_slots, %rows : i64
   %private_bytes = scalar.muli %slots, %row_stride : i64
-  %kv_position_bytes = scalar.constant 256 : i64
-  %plane_count = scalar.constant 1 : i64
-  %plane_bytes = scalar.muli %pool, %kv_position_bytes : i64
-  %pool_bytes = scalar.muli %plane_bytes, %plane_count : i64
+  %kv_position_bytes = scalar.constant 680 : i64
+  %plane_count = scalar.constant 8 : i64
+  %layer_bytes = scalar.muli %pool, %kv_position_bytes : i64
+  %pool_bytes = scalar.muli %layer_bytes, %plane_count : i64
   %biased_pool = scalar.addi %pool_bytes, %alignment_bias : i64
   %pool_slots = scalar.divui %biased_pool, %slot_stride : i64
   %private_origin = scalar.muli %pool_slots, %slot_stride : i64
   %recurrent_origin = scalar.addi %private_origin, %recurrent_offset : i64
   %arena_bytes = scalar.addi %private_origin, %private_bytes : i64
   %c3_i64 = scalar.constant 3 : i64
-  %c15_i64 = scalar.constant 15 : i64
-  %c16_i64 = scalar.constant 16 : i64
-  %padded = scalar.addi %context, %c15_i64 : i64
-  %blocks = scalar.divui %padded, %c16_i64 : i64
+  %c63_i64 = scalar.constant 63 : i64
+  %c64_i64 = scalar.constant 64 : i64
+  %padded = scalar.addi %context, %c63_i64 : i64
+  %blocks = scalar.divui %padded, %c64_i64 : i64
   %map_entries = scalar.muli %rows, %blocks : i64
   %map_bytes = scalar.muli %map_entries, %c4_i64 : i64
   %origin_stride = scalar.constant 40 : i64
@@ -72,7 +116,7 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   }
   // Final normalized hidden rows (the drafter's catch-up input) live in the residual allocation.
   %hidden_row = scalar.constant 12288 : i64
-  %carry_stride = scalar.constant 713363712 : i64
+  %carry_stride = scalar.constant 332032 : i64
   %residual_bytes = scalar.muli %maximum, %hidden_row : i64
   %span_floor = scalar.muli %span_capacity, %c4_i64 : i64
   %ctx_one = scalar.constant 57344 : i64
@@ -95,8 +139,8 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   func.call @allocation(%allocations, %c4, %token_bytes, %c0_i64) : (buffer, index, i64, i64)
   func.call @allocation(%allocations, %c5, %span_floor, %c0_i64) : (buffer, index, i64, i64)
   // Drafter: carry (one hidden row per resident row and checkpoint), committed packet, verification
-  // results (first bank 40 B/span, second bank 44 B/span), draft K/V (2 planes over the pool's
-  // page ids), and the draft page table (same layout as the target table).
+  // results (first bank 40 B/span, second bank 44 B/span), draft K, V and index keys (one layer over the
+  // pool's page ids), and the draft page table (same layout as the target table).
   %c6 = index.constant 6 : index
   %c7 = index.constant 7 : index
   %c8 = index.constant 8 : index
@@ -111,14 +155,10 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   %results_bytes = scalar.muli %span_capacity, %result_stride : i64
   %first_bank_stride = scalar.constant 40 : i64
   %feedback_split = scalar.muli %span_capacity, %first_bank_stride : i64
-  %draft_planes = scalar.constant 2 : i64
-  %draft_pos_bytes = scalar.constant 16 : i64
-  %draft_plane_bytes = scalar.muli %pool, %draft_pos_bytes : i64
-  %draft_bytes = scalar.muli %draft_plane_bytes, %draft_planes : i64
   %carry_on = scf.select %on, %carry_bytes, %c0_i64 : i64
   %committed_on = scf.select %on, %committed_bytes, %c0_i64 : i64
   %results_on = scf.select %on, %results_bytes, %c0_i64 : i64
-  %draft_on = scf.select %on, %draft_bytes, %c0_i64 : i64
+  %draft_on = scf.select %on, %layer_bytes, %c0_i64 : i64
   %table_on = scf.select %on, %table_bytes, %c0_i64 : i64
   %carry_stride_on = scf.select %on, %carry_stride, %c0_i64 : i64
   %split_on = scf.select %on, %feedback_split, %c4_i64 : i64
@@ -159,36 +199,26 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
     %map_base = scalar.addi %map_origin, %map_offset : i64
     view.store %map_base, %origin_records[%row, 4] : i64, view<[%row_count]x5xi64>
   }
-  %geometry_one = index.constant 104 : offset
-  %geometry_two = index.constant 144 : offset
+  // one cache region per kind of plane: six over the target's layers, then six for the drafter (allocation 9)
+  %geometry_one = index.constant 304 : offset
+  %geometry_two = index.constant 544 : offset
   %geometry_bytes = scf.select %on, %geometry_two, %geometry_one : offset
   %geometry = buffer.alloca<private> align(8) %geometry_bytes : buffer
-  %geometry_view = buffer.view %geometry[%origin] : buffer -> view<13xi64>
-  view.store %c16_i64, %geometry_view[0] : i64, view<13xi64>
-  view.store %map_origin, %geometry_view[1] : i64, view<13xi64>
-  view.store %carry_stride_on, %geometry_view[2] : i64, view<13xi64>
-  view.store %split_on, %geometry_view[3] : i64, view<13xi64>
-  view.store %recurrent_origin, %geometry_view[4] : i64, view<13xi64>
-  view.store %row_stride, %geometry_view[5] : i64, view<13xi64>
-  view.store %recurrent_bytes, %geometry_view[6] : i64, view<13xi64>
-  view.store %slots, %geometry_view[7] : i64, view<13xi64>
-  view.store %c1_i64, %geometry_view[8] : i64, view<13xi64>
-  view.store %c0_i64, %geometry_view[9] : i64, view<13xi64>
-  view.store %plane_count, %geometry_view[10] : i64, view<13xi64>
-  view.store %plane_bytes, %geometry_view[11] : i64, view<13xi64>
-  %block_bytes = scalar.constant 4096 : i64
-  view.store %block_bytes, %geometry_view[12] : i64, view<13xi64>
-  // second cache region: the drafter's K/V planes (allocation 9), same page geometry
+  %geometry_view = buffer.view %geometry[%origin] : buffer -> view<8xi64>
+  view.store %c64_i64, %geometry_view[0] : i64, view<8xi64>
+  view.store %map_origin, %geometry_view[1] : i64, view<8xi64>
+  view.store %carry_stride_on, %geometry_view[2] : i64, view<8xi64>
+  view.store %split_on, %geometry_view[3] : i64, view<8xi64>
+  view.store %recurrent_origin, %geometry_view[4] : i64, view<8xi64>
+  view.store %row_stride, %geometry_view[5] : i64, view<8xi64>
+  view.store %recurrent_bytes, %geometry_view[6] : i64, view<8xi64>
+  view.store %slots, %geometry_view[7] : i64, view<8xi64>
+  %target_at = index.constant 64 : offset
+  func.call @regions(%geometry, %target_at, %c1_i64, %pool, %plane_count, %layer_bytes) : (buffer, offset, i64, i64, i64, i64)
   %draft_origins = scf.if %on -> (buffer) {
-    %region_at = index.constant 104 : offset
-    %region = buffer.view %geometry[%region_at] : buffer -> view<5xi64>
+    %draft_at = index.constant 304 : offset
     %c9_i64 = scalar.constant 9 : i64
-    %draft_block_bytes = scalar.constant 256 : i64
-    view.store %c9_i64, %region[0] : i64, view<5xi64>
-    view.store %c0_i64, %region[1] : i64, view<5xi64>
-    view.store %draft_planes, %region[2] : i64, view<5xi64>
-    view.store %draft_plane_bytes, %region[3] : i64, view<5xi64>
-    view.store %draft_block_bytes, %region[4] : i64, view<5xi64>
+    func.call @regions(%geometry, %draft_at, %c9_i64, %pool, %c1_i64, %layer_bytes) : (buffer, offset, i64, i64, i64, i64)
     // the draft page table starts as a copy of the target's (page maps at the same offsets)
     %copy = buffer.alloca<private> align(8) %origin_bytes : buffer
     buffer.copy %origins[%origin], %copy[%origin], %origin_bytes

@@ -54,14 +54,17 @@ def module(src, tag, tmp, inputs, arena, capacity, bench):
     start = src.index(f"func.def inline @dsa{width}_f32_to_sort_key")
     lines = [src[start:src.index("\n}", start)+2]]
     origins = re.findall(r"^func.def inline @recurrent_base\(.*?^}", src, re.M | re.S)
-    lines.extend(origins)
+    paged = re.findall(r"^func.def inline @kv_(?:map|row)\(.*?^}", src, re.M | re.S)
+    lines.extend(origins + paged)
+    if paged:
+        lines += re.findall(r"^config.decl @llm.pool .*$", src, re.M)
     for op in ("score_m", "select_k"):
         start = src.index(f'kernel.def export("dsa{width}_{op}")')
         kernel = src[start:src.index("\n}", src.index("} launch(", start))+2]
         # The fixture starts at offset zero and packs just the index keys and
         # scales for each lane instead of the entire 1M-token server arena.
         kernel = kernel.replace("%k_off: offset, ", "").replace(
-            "index.add %k_off,", "index.add %off,")
+            "index.add %k_off,", "index.add %off,").replace("%arena[%k_off]", "%arena[%off]")
         kernel = kernel.replace("5744312832 : offset", f"{capacity*136} : offset")
         kernel = kernel.replace("134217728 : offset", f"{capacity*128} : offset")
         lines.append(kernel)
@@ -87,11 +90,26 @@ def module(src, tag, tmp, inputs, arena, capacity, bench):
         sig = ", ".join(types[s] for s in names)
         lines.append(f"  kernel.launch @dsa{width}_{op}({args}) : ({sig})")
 
-    tensor("arena", arena)
-    if origins:
-        table = np.zeros((4, 5), dtype="<i8")
-        table[:, 1] = 8704 + np.arange(4)*capacity*136
-        tensor("origins", table)
+    table = np.zeros((4, 5), dtype="<i8")
+    if paged:
+        # Scatter each row's pages over the pool. Key scales follow K, V, keys and the K and V scales.
+        rows, count = len(arena), capacity // 64
+        table[:, 4] = 160 + np.arange(4)*65536
+        pages = np.random.default_rng(5).permutation(rows*count).reshape(rows, count)
+        maps = np.zeros((4, 16384), dtype="<i4")
+        maps[:rows, :count] = pages
+        pool = np.zeros(rows*capacity*168, dtype="u1")
+        for first, size in ((0, 128), (128, 8)):
+            start = rows*capacity*(first and 160)
+            pool[start:start + rows*capacity*size].reshape(rows*count, 64*size)[pages.ravel()] = (
+                arena[:, first*capacity:(first + size)*capacity].reshape(rows*count, 64*size))
+        tensor("arena", pool)
+        tensor("origins", np.concatenate([table.view("<i4").ravel(), maps.ravel()]))
+    else:
+        tensor("arena", arena)
+        if origins:
+            table[:, 1] = 8704 + np.arange(4)*capacity*136
+            tensor("origins", table)
     tensor("scores", width * capacity)
     for first in range(0, 256, width):
         for key, data in inputs.items():
@@ -106,7 +124,8 @@ def module(src, tag, tmp, inputs, arena, capacity, bench):
     lines.extend(["  check.return", "}"])
     if bench:
         lines.append(f"check.benchmark<@{tag}_case> @{tag}_lat {{}}")
-    return "\n".join(lines).replace("@recurrent_base", f"@{tag}_base") + "\n"
+    text = "\n".join(lines).replace("@recurrent_base", f"@{tag}_base")
+    return re.sub(r"@kv_(map|row)\b", rf"@{tag}_kv_\1", text) + "\n"
 
 
 def native(args, src, width, tmp):
@@ -135,7 +154,7 @@ def native(args, src, width, tmp):
         for bench in ([False, True] if context and args.bench else [False]):
             tool = "loom-benchmark" if bench else "loom-test"
             cmd = [Path(os.getenv("LOOM_BIN", "")) / tool, "-", f"--device={args.device}",
-                   "--target=amdgpu:gfx1151", f"--file-output-root={tmp}"]
+                   "--target=amdgpu:gfx1151", f"--file-output-root={tmp}", f"--config=llm.pool={len(arena)*capacity}"]
             if bench:
                 cmd += ["--compare=@a_lat,@b_lat", "--measure=dispatch_complete",
                         "--interleave=ABABA", "--repetitions=5", "--batch-size=4",
