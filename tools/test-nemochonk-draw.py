@@ -19,7 +19,7 @@ LLM = Path(__file__).parents[1] / "programs/Quat3rnion/nemochonk/program/llm.loo
 VOCAB = 262144
 KERNELS = ("nemo_row_maxima", "nemo_select", "nemo_verify_rows", "nemo_verify_rows_c8",
            "nemo_seam_row", "map_tokens_c8", "g_spec_accept", "g_spec_accept_c8", "mtp_short_pick_1",
-           "mtp_short_pick_2", "mtp_short_pick_4")
+           "mtp_short_pick_2", "mtp_short_pick_4", "mtp_short_pick_1_chain", "vpf_pack_meta", "vpf_restore_committed")
 SELECT, SPEC = 1, 4
 PREFIX, BANDS = 32768, 14336  # The drafter scores the first ids, then one id from each 16-id band.
 
@@ -85,7 +85,7 @@ def base_logits(rows):
 
 def host(body):
     """Rewrite each kernel as a function that loops over its workgroups with one lane."""
-    body = re.sub(r"%lanes = index\.constant (256|512) : index", "%lanes = index.constant 1 : index", body)
+    body = re.sub(r"(%lanes(?:_v)?) = index\.constant (256|512) : index", r"\1 = index.constant 1 : index", body)
     # One lane's sum is its own value, which x + x is not.
     body = body.replace("kernel.workgroup.reduce<addf>", "kernel.workgroup.reduce<maxnumf>")
     body = re.sub(r"kernel\.workgroup\.reduce<(\w+)> (%\w+)", r"scalar.\1 \2, \2", body)
@@ -191,6 +191,23 @@ class Module:
         buffers = {k: v if isinstance(v, int) else np.ascontiguousarray(v) for k, v in buffers.items()}
         self.cases.append((name, buffers, launches, {k: np.asarray(v, "<i4").ravel() for k, v in want.items()}))
 
+    def arguments(self, lines, i, sizes, args, types):
+        """Leading index arguments, then named buffers and literal confidence thresholds."""
+        values, kinds = [], []
+        for j, arg in enumerate([*sizes, *args]):
+            if isinstance(arg, str):
+                values.append("%" + arg)
+                kinds.append(types[arg] if self.gpu else "buffer")
+                continue
+            var = f"%n{i}_{j}"
+            kind = "index" if isinstance(arg, int) else "f32"
+            op = "index.constant" if kind == "index" else "scalar.constant"
+            literal = f"check.literal value({arg})" if self.gpu else f"{op} {arg}"
+            lines.append(f"  {var} = {literal} : {kind}")
+            values.append(var)
+            kinds.append(kind)
+        return ", ".join(values), ", ".join(kinds)
+
     def gpu_case(self, tmp, name, buffers, launches, want):
         lines, types = [f"check.case public @{name} {{"], {}
         for key, data in buffers.items():
@@ -201,11 +218,9 @@ class Module:
                 np.save(f"{tmp}/{name}_{key}.npy", data.view("<i4").ravel())
                 lines.append(f'  %{key} = check.file.read.npy path("{tmp}/{name}_{key}.npy") : {types[key]}')
         for i, (kernel, sizes, args) in enumerate(launches):
-            lines += [f"  %n{i}_{j} = check.literal value({n}) : index" for j, n in enumerate(sizes)]
+            values, kinds = self.arguments(lines, i, sizes, args, types)
             grid = f"[%n{i}_0]" if kernel in ("nemo_row_maxima", "nemo_select") else ""
-            values = [f"%n{i}_{j}" for j in range(len(sizes))] + ["%" + a for a in args]
-            kinds = ", ".join(["index"] * len(sizes) + [types[a] for a in args])
-            lines.append(f"  kernel.launch @{kernel}{grid}({', '.join(values)}) : {'[index]' if grid else ''}({kinds})")
+            lines.append(f"  kernel.launch @{kernel}{grid}({values}) : {'[index]' if grid else ''}({kinds})")
         lines += [f'  check.file.write.npy value(%{key}) path("got_{name}_{key}.npy") mode(always) : {types[key]}'
                   for key in want]
         return "\n".join(lines + ["  check.return", "}"])
@@ -232,9 +247,8 @@ class Module:
                 constant(key, data)
                 lines.append(f"  buffer.copy %{key}_data[%o0], %{key}[%o0], %{key}_size")
         for i, (kernel, sizes, args) in enumerate(launches):
-            lines += [f"  %n{i}_{j} = index.constant {n} : index" for j, n in enumerate(sizes)]
-            values = ", ".join([f"%n{i}_{j}" for j in range(len(sizes))] + ["%" + a for a in args])
-            lines.append(f"  func.call @{kernel}({values}) : ({', '.join(['index'] * len(sizes) + ['buffer'] * len(args))})")
+            values, kinds = self.arguments(lines, i, sizes, args, None)
+            lines.append(f"  func.call @{kernel}({values}) : ({kinds})")
         found = []
         for key, data in want.items():
             constant(f"want_{key}", data)
@@ -353,6 +367,72 @@ def verify(module):
     return 2 * len(layouts)
 
 
+def mixed_prefill(module, control):
+    """Check packed offsets, acceptance, restored cursors and host progress in both span orders."""
+    if not module.gpu:
+        for name in ("plan_capacity", "plain_publish_epoch", "publish_epoch"):
+            body = re.search(rf"^func.def (?:public )?@{name}\(.*?^}}$", control, re.M | re.S)[0]
+            # Specialize the static bounds to the fixture's four record slots.
+            module.body += "\n" + body.replace(", 1, 2147483647)", ", 1, 4)")
+        module.body += """
+func.def @publish(%meta: buffer, %plan: buffer, %ordinary: buffer, %results: buffer, %progress: buffer) {
+  %o = index.constant 0 : offset
+  %header = buffer.view %meta[%o] : buffer -> view<4xi32>
+  %count = view.load %header[0] : view<4xi32> -> i32
+  %zero = scalar.constant 0 : i32
+  %one = scalar.constant 1 : i32
+  func.call @publish_epoch(%meta, %plan, %meta, %count, %zero, %zero, %one, %zero, %meta, %ordinary, %results, %meta, %progress) : (buffer, buffer, buffer, i32, i32, i32, i32, i32, buffer, buffer, buffer, buffer, buffer)
+  func.return
+}
+"""
+    count = 0
+    for n in (1023, 1024, 1025, 3072, 4096):
+        for order in (("solo",) if n == 4096 else ("first", "last", "solo")):
+            prompt = record(n, 80, 0, SELECT, row=3)
+            decode = record(8, 42, 0, SELECT | SPEC | (8 << 8), row=1)
+            words = {"first": [prompt, decode], "last": [decode, prompt], "solo": [prompt]}[order]
+            if len(words) == 2:
+                words[1][4] = words[0][0]
+            original = meta(words)
+            original[3] = sum(w[0] for w in words)
+            packed, committed = original.copy(), original.copy()
+            total, row = 0, 0
+            plan = np.zeros((4, 9), "<i4")
+            progress = np.zeros((len(words), 21), "<i4")
+            for s, w in enumerate(words):
+                spec = w is decode
+                consumed = 1 if spec else n if order == "solo" else min(n, 1024)
+                emit = int(spec or consumed == n)
+                base = 4 + 9 * s
+                packed[base] = committed[base] = consumed
+                packed[base + 4] = total
+                if not emit:
+                    packed[base + 6] &= ~SELECT
+                committed[base + 6] = emit
+                total += consumed
+                source = 600 + 80 * s
+                plan[s, [0, 2, 6, 7]] = w[0], source, SELECT, 8 if spec else 0
+                progress[s, :5] = consumed, 0 if spec else consumed, emit, spec, source + 2 * consumed
+                if emit:
+                    progress[s, 5] = 100 + row
+                    row += 1
+            packed[3] = total
+            buffers = dict(meta=original, packed=40, tokens=4096 * 8, preds=np.arange(100, 108, dtype="<i4"),
+                           results=40, committed=40, replay=40)
+            launches = [("vpf_pack_meta", [], ["meta", "packed"]),
+                        ("g_spec_accept", [4, 8, 4096], ["packed", "tokens", "preds", "results", "committed", "replay"]),
+                        ("vpf_restore_committed", [], ["meta", "committed"])]
+            used = 4 + len(words) * 9
+            want = dict(packed=packed[:used], committed=committed[:used])
+            if not module.gpu:
+                buffers.update(plan=plan, ordinary=np.zeros(4, "<i4"), progress=4 * 21)
+                launches.append(("publish", [], ["meta", "plan", "ordinary", "results", "progress"]))
+                want["progress"] = progress
+            module.case(f"prefill_{n}_{order}", buffers, launches, want)
+            count += 1
+    return count
+
+
 def drafts(module):
     """Given the same scores, a drafter must pick the token that the checker draws at the next position."""
     rng, total, moved = np.random.default_rng(5), 0, 0
@@ -381,6 +461,33 @@ def drafts(module):
                     [(f"mtp_short_pick_{lanes}", [], ["meta", "row", "draft_x", "tokens", "carry"])], dict(tokens=want))
     assert moved >= 6, "the cases must include draws other than the best token"
     return total
+
+
+def chain(module):
+    """Exercise the runtime picker, including a runner-up in the winner's own stripe."""
+    bands = np.zeros((4, BANDS), "<i4")
+    bands[3, 0] = 11
+    ids = np.r_[np.arange(PREFIX), PREFIX + 16 * np.arange(BANDS) + bands[3]]
+    count = 0
+    for slot, lead in enumerate((2.2, 2.8, 3.4, 4.2, 999.0), 1):
+        for case, (gap, temp, k, p) in enumerate(((lead, 0, 0, 1), (lead - 0.1, 0, 0, 1),
+                                                 (0, 0, 0, 1), (0.1, 1, 0, 1),
+                                                 (0.2, 0.7, 1 << 30 | 3, 0.95), (lead, 20, 2, 1))):
+            logits = np.full(PREFIX + BANDS, -2000, "<f4")
+            logits[[PREFIX, PREFIX + 512, 13, 18]] = [0, -gap, -gap - 1, -gap - 2]
+            full = np.full(VOCAB, -1e6, "<f4")
+            full[ids] = logits
+            w = record(6, 62, 7, SELECT | SPEC, temp, p, k, 154 + case, 3)
+            winner = reference(full, [slot, *w[1:]])
+            want = np.full(16, -1, "<i4")
+            want[w[4] + slot] = winner
+            extend = int(winner == ids[PREFIX] and gap >= lead)
+            module.case(f"chain_{slot}_{case}", dict(meta=meta([w]), row=np.array([3], "<i4"), draft_x=logits,
+                                                       tokens=4096 * 8, carry=bands, conf=1),
+                        [("mtp_short_pick_1_chain", [slot], ["meta", "row", "draft_x", "tokens", "carry", lead, "conf"])],
+                        dict(tokens=want, conf=[extend]))
+            count += 1
+    return count
 
 
 def filtered_drafts(module):
@@ -504,9 +611,10 @@ if __name__ == "__main__":
     parser.add_argument("--device", choices=("host", "amdgpu"), default="host")
     args = parser.parse_args()
     module = Module(args.source.read_text(), args.device)
-    rows, layouts, drafted = draws(module), verify(module), drafts(module) + filtered_drafts(module)
+    rows, layouts, drafted = draws(module), verify(module), drafts(module) + filtered_drafts(module) + chain(module)
+    prefill = mixed_prefill(module, args.source.with_name("control.loom").read_text())
     seam(module)
     check_distribution()
     check_parser(args.source)
     module.run()
-    print(f"OK: {rows} drawn rows, {drafted} drafts, {layouts} verify layouts and the seam row")
+    print(f"OK: {rows} drawn rows, {drafted} drafts, {layouts} verify layouts, {prefill} prefill layouts and the seam row")

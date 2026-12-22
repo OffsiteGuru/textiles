@@ -248,7 +248,7 @@ class Group:
         return one[name](a[0]) if name in one else two[name](a[0], a[1])
 
 
-def run(code, name, arguments, sample):
+def run(code, name, arguments, sample=None, *, groups=None):
     names, body, grid, _ = code[name]
     shape = Group(code, {}, 1, (0, 0, 0), None)
     env = {}
@@ -256,11 +256,14 @@ def run(code, name, arguments, sample):
     sizes = [int(env[n][0]) for n in re.findall(r"%\w+", grid[-1][3])]
     ops, total = parse(body.split("\n"))[0], int(np.prod(sizes[:3]))
     code = dict(code)
-    for index in (range(total) if total <= sample else sample_grid(name, sizes, sample)):
-        where = (index % sizes[0], index // sizes[0] % sizes[1], index // (sizes[0] * sizes[1]))
+    if groups is None:
+        indices = range(total) if sample is None or total <= sample else sample_grid(name, sizes, sample)
+        groups = ((i % sizes[0], i // sizes[0] % sizes[1], i // (sizes[0] * sizes[1])) for i in indices)
+    for where in groups:
+        assert all(0 <= i < bound for i, bound in zip(where, sizes))
         group = Group(code, {"llm.pool": POOL}, sizes[3], where, sizes)
         group.shared = {}
-        group.region(ops, {n: group.full(arguments[n], "offset") if k == "offset" else arguments[n] for n, k in names},
+        group.region(ops, {n: arguments[n] if k == "buffer" else group.full(arguments[n], k) for n, k in names},
                      np.ones(sizes[3], bool))
     return total
 
@@ -273,10 +276,26 @@ def sample_grid(name, sizes, count):
         picks[0] = np.concatenate([[0, 4095], rng.integers(0, 48, count)])
     if sizes[1] == 4096:
         picks[1] = np.concatenate([[0, 4095], rng.integers(0, 48, count)])
-    return sorted({int(x + sizes[0] * (y + sizes[1] * z)) for x, y, z in zip(*picks)})
+    groups = {int(x + sizes[0] * (y + sizes[1] * z)) for x, y, z in zip(*picks)}
+    if name == "dsa2048_wmma_pack_m":
+        groups.update(range(len(DSA_BOUNDARIES)))
+    return sorted(groups)
 
 
 # ---- fixtures
+
+DSA_BOUNDARIES = (0, 15, 16, 63, 64, 2047, 2048)
+
+
+def short_selection(code):
+    """Short and idle rows must leave the selector output untouched, without reading scores."""
+    pos = np.full(128, -1, "<i4")
+    pos[:len(DSA_BOUNDARIES) - 1] = DSA_BOUNDARIES[:-1]
+    ids = np.full((128, 2048), -2, "<i4")
+    run(code, "dsa128_select_k", {"%pos": Buffer(pos.view("u1")), "%scores": Buffer(np.empty(0, "u1")),
+                                 "%indices": Buffer(ids.ravel().view("u1"))}, 128)
+    assert (ids == -2).all(), "short rows wrote top-k scratch"
+
 
 def plan(tokens, draft):
     """Token slots over two rows that forked at a page boundary, a third row, and idle slots.
@@ -315,6 +334,10 @@ def check(name):
     tokens = int(re.match(r"dsa(\d+)", name)[1])
     tokens = 4096 if tokens == 2048 else tokens
     pos, row, meta, ends, starts, live = plan(tokens, draft)
+    pack = name == "dsa2048_wmma_pack_m"
+    if pack:
+        short_selection(paged)
+        pos[:len(DSA_BOUNDARIES)] = DSA_BOUNDARIES
     stride = 713363712 if draft else 713100000 // 256 * 256
     # Page maps. Entries past a row's end name pages it does not own.
     # Rows 1 and 2 fork at slot 2176. Row 1 has already extended its branch.
@@ -377,6 +400,11 @@ def check(name):
             last = np.maximum(pos, 0)[:, None]
             data = (rng.random((tokens, 2048)) * (last + 1)).astype("<i4")
             data[:, ::17], data[:, 5::97], data[:, 1] = -1, CONTEXT - 1, last[:, 0]
+            if pack:
+                # The flat kernel needs explicit IDs. The paged kernel must derive them itself.
+                short_rows = (0 <= pos) & (pos < 2048)
+                ids = np.arange(2048)
+                data[short_rows] = np.where(ids <= pos[short_rows, None], ids, -1)
         elif kind == "i32":
             raise AssertionError((name, parameter))
         elif size > 1 << 24:  # Outputs.
@@ -403,6 +431,8 @@ def check(name):
                 if parameter not in common:
                     common[parameter] = value(parameter)
                 arguments[parameter] = Buffer(common[parameter].copy())
+                if pack and side == "paged" and parameter == "%topk":
+                    arguments[parameter].readable = np.repeat(pos >= 2048, 2048 * 4)
         shared = [p for p in arguments if p in common]
         groups = run(code, name, arguments, 60 if tokens < 128 else 10)
         results.append({p: arguments[p].raw for p in shared})

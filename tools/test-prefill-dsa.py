@@ -181,6 +181,12 @@ def native(args, src, width, tmp):
                                        for i in range(0, 256, size)]).reshape(256, 2048)
 
             ids = selected("b", width)
+            # The packer generates identity IDs below the cutoff. The paged-KV
+            # differential test runs that consumer with unreadable top-k rows.
+            short = pos < 2048
+            np.testing.assert_array_equal(ids[short], -2)
+            keys = np.arange(2048)
+            ids[short] = np.where(keys <= pos[short, None], keys, -1)
             np.testing.assert_array_equal(ids, selected("a", 64))
             assert np.all(np.sum(ids >= 0, axis=1) == np.minimum(pos+1, 2048))
             assert np.all(ids <= pos[:, None])
