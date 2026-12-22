@@ -30,9 +30,10 @@ The default graph uses:
   `context_capacity = 1,048,576`)**: Each sparse attention layer stores
   symmetric block-32 Q8_0 planes (`i8` data + `f16` scales: 272 B/tok K,
   272 B/tok V, 136 B/tok indexer = 680 B/tok/layer vs 2,560 B/tok FP32, a
-  3.76× compression), fitting all 4 × 1M trunk + MTP carry lanes (`21.4 GiB`
-  arena + `2.66 GiB` carry) plus 65.5 GiB weights comfortably in **~79–91 GiB**
-  on a 125 GiB UMA host. All 8 decode/verify score kernels (`dsa*_score*`)
+  3.76× compression). The planes live in Loom's paged cache, 64 positions to a
+  page. A lane uses 6,120 bytes per token it holds, drafter included, so four
+  full 1M lanes need 23.9 GiB and short prompts need little. Lanes that share
+  a prefix share its pages. All 8 decode/verify score kernels (`dsa*_score*`)
   use dynamic-bound strided loops (`blk_lim =
   min((max_pos >> 2) + 1, 262144)` with `max_pos >= 2048` zero-iteration short-
   circuit), paired with exact 4-pass streaming 8-bit MSB radix top-2048
@@ -104,9 +105,11 @@ Loom can assign a different state slot. Do not enable prefix caching on
 those graphs. To disable it on this version, set `prefix_cache_capacity`
 to `0` in the installed card before startup and omit the disk mount.
 
-Allow about 12 GiB of additional memory for two checkpoints. Each saved
-state includes the recurrent state and the drafter's history, even for
-short prompts. Disk caching is **off by default**. To enable it with
+A checkpoint holds about 40 MB of recurrent state and drafter history, plus
+6,120 bytes per token of the prompt. That is about 65 MB for 4,096 tokens,
+396 MB for 58,000 and 6.5 GB for a full 1M context (calculated, not
+measured). In memory, a checkpoint and the lanes that use it share pages.
+Disk caching is **off by default**. To enable it with
 Halogen 0.23.11, use the installer's `--cache-dir` option, or add these
 options to the manual launch command before the image name:
 
@@ -116,8 +119,7 @@ options to the manual launch command before the image name:
 
 For a manual launch, create `$CACHE` as a private directory (mode `0700`)
 outside the package. Use the same directory on restart. Keep it on trusted
-local storage. Do not share it between users. A 64 GiB budget holds about
-ten 6 GiB checkpoints. Halogen evicts older records. Images are not saved
+local storage. Do not share it between users. Halogen evicts older records. Images are not saved
 to disk. Prompts must exceed 4,096 tokens to create a prefix checkpoint.
 Changing the image, preset or package can select a new cache directory.
 See [Halogen's Loom cache documentation](https://github.com/peonist-ai/halogen-flash-server/blob/main/docs/loom.md#keeping-the-cache-across-restarts).
@@ -130,9 +132,16 @@ requests and can cost more than prefill for a short prompt.
 
 To test on an isolated server with an empty test cache, run
 `python3 tools/test-nemochonk-cache.py --port 18731` from the repository
-root. Restart with the same cache and repeat with `--restore DIGEST`, using
-the response digest printed on the first run. Use `--lanes` instead of
+root. With disk caching on, it also checks the size of the saved records.
+Restart with the same cache and repeat with `--restore DIGEST`, using the
+response digest printed on the first run. Use `--lanes` instead of
 `--restore` to check four independent conversations.
+
+With numpy and `hrx-loom==0.3.0` installed, run
+`python3 tools/test-nemochonk-paged-kv.py` from the repository root to check
+the cache kernels and page layout without a GPU. On an idle gfx1151 machine,
+`python3 tools/bench-nemochonk-paged-scan.py` compares the paged index scan
+with the earlier flat one.
 
 ## Sampling
 
