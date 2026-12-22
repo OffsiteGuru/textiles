@@ -1,10 +1,12 @@
 {
+  "eos_id": 2,
   "chat": {
     "call_format": "mistral_v15",
     "terminal": "</s>",
     "bos": "<s>",
     "think_open": "[THINK]",
     "think_close": "[/THINK]",
+    "think_end": "[/THINK]",
     "call_marker": "[TOOL_CALLS]",
     "reasoning_efforts": [
       "low",

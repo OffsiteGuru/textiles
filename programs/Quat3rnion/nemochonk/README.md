@@ -86,8 +86,10 @@ The default graph uses:
   `vpf_pack_meta` / `vpf_pack_tokens` / `vpf_scatter_export`.
 
 It supports up to **4 concurrent requests**, a **1,048,576-token (1M)** context
-per lane and 4,096-token prefill chunks. The installer sets a default output
-limit of 8,192 tokens and a cap of 65,536 tokens.
+per lane and 4,096-token prefill chunks. The preset sets `max_sessions` to 4, so
+further requests wait. Do not set `HALOGEN_KV_SLOTS` above 4: it replaces that
+limit, and the kernels serve at most four lanes. The installer sets a default
+output limit of 8,192 tokens and a cap of 65,536 tokens.
 
 ### Cache retention
 
