@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "program": "AUTHOR/PROGRAM",
+  "authors": [{"github": "AUTHOR"}],
+  "license": "Apache-2.0",
+  "derived_from": [],
+  "weights": [
+    {
+      "repository": "ORG/PREPARED-WEIGHTS",
+      "revision": "40-CHARACTER-COMMIT-ID",
+      "license": "THE MODEL'S LICENSE"
+    }
+  ],
+  "third_party_files": [
+    {
+      "path": "tokenizer.json",
+      "source": "https://huggingface.co/ORG/MODEL/blob/COMMIT/tokenizer.json",
+      "license": "THE MODEL'S LICENSE"
+    }
+  ],
+  "loom_version": "0.3.0",
+  "tested_with": ""
+}
