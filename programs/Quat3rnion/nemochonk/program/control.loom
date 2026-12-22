@@ -136,7 +136,7 @@ func.decl import("json") @parse_f64(%source: buffer, %offset: i64, %length: i64)
 
 // Sampling record (32 bytes): temperature f32, top_p f32, top_k i32, seed i32, then presence_penalty f32,
 // frequency_penalty f32, repeat_penalty f32, min_p f32 (loom-skills#1797; 0, 0, 1, 0 are off).
-// temperature 0 is greedy (the default); top_k 0 means "up to 64 candidates".
+// temperature 0 is greedy (the default); top_k 0 is off. top_k or top_p below 1 draws from at most 64 candidates.
 global.rodata.def @temperature_key = bytes("74656d7065726174757265")
 
 global.rodata.def @presence_key = bytes("70726573656e63655f70656e616c7479")
@@ -170,7 +170,7 @@ func.def public @request_defaults(%options: buffer) -> (buffer) {
   %c0_i32 = scalar.constant 0 : i32
   %temperature = scalar.constant 0.0 : f32
   %top_p = scalar.constant 1.0 : f32
-  %top_k = scalar.constant 1 : i32
+  %top_k = scalar.constant 0 : i32
   %temperature_bits = scalar.bitcast %temperature : f32 to i32
   %top_p_bits = scalar.bitcast %top_p : f32 to i32
   view.store %temperature_bits, %view[0] : i32, view<8xi32>
@@ -306,6 +306,13 @@ func.def @apply_sampling(%record: buffer, %request: buffer, %fields: buffer, %co
         %value64 = func.call @parse_i64(%request, %value_begin, %value_length) : (buffer, i64, i64) -> (i64)
         %value = scalar.trunci %value64 : i64 to i32
         scf.if %is_top_k {
+          // Negative means off, as 0 does. The top four bits belong to the host.
+          %k_low = scalar.constant 0 : i64
+          %k_high = scalar.constant 268435455 : i64
+          %k_floor = scalar.maxsi %value64, %k_low : i64
+          %k_value64 = scalar.minsi %k_floor, %k_high : i64
+          %k_value = scalar.trunci %k_value64 : i64 to i32
+          view.store %k_value, %view[2] : i32, view<8xi32>
         } else {
           view.store %value, %view[3] : i32, view<8xi32>
         }
