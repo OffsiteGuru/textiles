@@ -317,7 +317,9 @@ def check(name):
     pos, row, meta, ends, starts, live = plan(tokens, draft)
     stride = 713363712 if draft else 713100000 // 256 * 256
     # Page maps. Entries past a row's end name pages it does not own.
-    pages, taken = rng.permutation(POOL // PAGE), 0
+    # Rows 1 and 2 fork at slot 2176. Row 1 has already extended its branch.
+    fork = starts[2] // PAGE
+    pages, taken = rng.permutation(POOL // PAGE), fork
     table = np.zeros(160 + 4 * CONTEXT // PAGE * 4, "u1")
     origins, maps = table[:160].view("<i8").reshape(4, 5), table[160:].view("<i4").reshape(4, -1)
     origins[:, 1] = 8704 + np.arange(4) * stride
@@ -330,18 +332,28 @@ def check(name):
     where = {}
     for r, end in ends.items():
         count = -(-end // PAGE)
-        maps[r, :count] = pages[taken:taken + count]
-        taken += count
+        shared = fork if r in (1, 2) else 0
+        maps[r, :shared] = pages[:shared]
+        maps[r, shared:count] = pages[taken:taken + count - shared]
+        taken += count - shared
         used = np.arange(end - shift)
         where[r] = maps[r, (used + shift) // PAGE].astype("i8") * PAGE + (used + shift) % PAGE
         for key, width in WIDTHS.items():
             first = 680 * POOL * LAYER + GAPS[key] * POOL
             data = (rng.integers(-127, 128, (len(used), width), "i1").view("u1") if len(key) == 1 else
                     rng.uniform(0.001, 0.02, (len(used), width // 2)).astype("<f2").view("u1").reshape(len(used), width))
+            if r == 1:
+                # Draft position 2175 already depends on the first private token.
+                prefix = fork * PAGE - shift
+                source = 2 * stride + at[key]
+                data[:prefix] = arena[source:source + prefix * width].reshape(prefix, width)
             arena[r * stride + at[key]:][:len(used) * width] = data.ravel()
             pool[first:first + POOL * width].reshape(-1, width)[where[r]] = data
             for mask, begin in ((readable, 0), (writable, starts[r] // PAGE)):
                 mask[first:first + POOL * width].reshape(-1, PAGE * width)[maps[r, begin:count]] = True
+    if 1 in ends:
+        assert np.array_equal(maps[1, :fork], maps[2, :fork]), "missing shared prefix"
+        assert maps[1, fork] != maps[2, fork], "fork writes would alias"
     common = {}
 
     def value(parameter):
@@ -416,9 +428,37 @@ def geometry(folder):
     calls = re.findall(r"%before(\d) = scalar\.constant (\d+) : i64\n  %width\1 = scalar\.constant (\d+) : i64", text)
     assert [(int(b), int(w)) for _, b, w in calls] == [(GAPS[k], WIDTHS[k]) for k in WIDTHS]
     llm = (folder / "llm.loom").read_text()
-    units = [int(u) for u in re.findall(r"^  %\w*store\d+u = index\.constant (\d+) : offset$", llm, re.M)]
-    assert len(units) == 216 and set(units) == {680 * layer + GAPS[k] for layer in range(8) for k in "KVI"}
-    return len(units)
+    # Follow the pool multipliers through to each launch. A set of constants
+    # cannot distinguish swapping K and V, or reading another layer's keys.
+    offsets = {}
+    layers = launches = 0
+    for line in llm.splitlines():
+        if line.startswith("command.def"):
+            offsets.clear()
+        elif "offset" not in line:
+            continue
+        elif match := re.match(r"  (%\w+) = index\.constant (\d+) : offset$", line):
+            offsets[match[1]] = int(match[2])
+        elif match := re.match(r"  (%\w+) = index\.scale %kv_pool, (%\w+)", line):
+            offsets[match[1]] = POOL * offsets[match[2]]
+        elif match := re.match(r"  (%\w*store\d+o) = index\.add %private, (%\w+)", line):
+            offsets[match[1]] = offsets["%private"] + offsets[match[2]]
+        elif match := re.match(r"  kernel\.launch @(dsa\w+)\(([^)]*)\) : \(([^)]*)\)", line):
+            name, args, types = match.groups()
+            if "_carry_" in name:
+                layer = 0
+            elif "_proj_knorm" in name:
+                layer = layers % 8
+                layers += 1
+            planes = ("KV" if "_append" in name or "_wmma_pack" in name else
+                      "V" if "_value" in name else "K" if "_scores" in name else "I")
+            operands = zip(args.split(", "), types.split(", "), strict=True)
+            actual = [offsets[arg] for arg, kind in operands if kind == "offset"]
+            expected = [(680 * layer + GAPS[k]) * POOL for k in planes]
+            assert actual == expected, (name, layer, planes, actual, expected)
+            launches += 1
+    assert (layers, launches) == (9 * 8, 867), (layers, launches)
+    return launches
 
 
 def records(context, pool, rows, pins, drafting):
@@ -510,7 +550,7 @@ if __name__ == "__main__":
     names = args.kernel or [n for n, f in functions(new).items() if re.search(KV, f[3]) and f[3].startswith("kernel")]
     assert args.kernel or len(names) == 50, f"{len(names)} kernels use the cache"
     whole = args.source.name == "llm.loom" and not args.kernel
-    notes = [f"{geometry(args.source.parent)} launch offsets match storage.loom", storage(args.source.parent)] if whole else []
+    notes = [f"{geometry(args.source.parent)} launches match storage.loom", storage(args.source.parent)] if whole else []
     failed = 0
     with ProcessPoolExecutor(args.jobs, initializer=start, initargs=(old, new)) as pool_:
         jobs = {n: pool_.submit(check, n) for n in names}
