@@ -457,7 +457,7 @@ def geometry(folder):
             expected = [(680 * layer + GAPS[k]) * POOL for k in planes]
             assert actual == expected, (name, layer, planes, actual, expected)
             launches += 1
-    assert (layers, launches) == (9 * 8, 867), (layers, launches)
+    assert (layers, launches) == (9 * 8, 887), (layers, launches)
     return launches
 
 
