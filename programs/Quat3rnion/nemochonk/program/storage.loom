@@ -1,5 +1,5 @@
-// KV geometry: 8 target DSA planes of pool x 680 bytes (block-32 Q8_0 K + V + Indexer-K, 21,760 B/page).
-// Recurrent slots: 40042496 bytes each (gated delta-net / short-conv O(1) state across all 32 GDP layers).
+// KV geometry: 8 target DSA planes (alloc 1) + 1 draft MTP DSA plane (alloc 9) of pool x 680 bytes (21,760 B/page).
+// Recurrent slots: 40042496 bytes each (O(1) GDP state); MTP carry slots: 331776 bytes each (hidden + shortlist + 64K ring).
 
 func.def @allocation(%records: buffer, %slot: index, %bytes: i64, %clear: i64) {
   %origin = index.constant 0 : offset
@@ -71,7 +71,7 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   }
   // Final normalized hidden rows (the drafter's catch-up input) live in the residual allocation.
   %hidden_row = scalar.constant 12288 : i64
-  %carry_stride = scalar.constant 713363712 : i64
+  %carry_stride = scalar.constant 331776 : i64
   %residual_bytes = scalar.muli %maximum, %hidden_row : i64
   %span_floor = scalar.muli %span_capacity, %c4_i64 : i64
   %ctx_one = scalar.constant 57344 : i64
@@ -110,8 +110,8 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   %results_bytes = scalar.muli %span_capacity, %result_stride : i64
   %first_bank_stride = scalar.constant 40 : i64
   %feedback_split = scalar.muli %span_capacity, %first_bank_stride : i64
-  %draft_planes = scalar.constant 2 : i64
-  %draft_pos_bytes = scalar.constant 16 : i64
+  %draft_planes = scalar.constant 1 : i64
+  %draft_pos_bytes = scalar.constant 680 : i64
   %draft_plane_bytes = scalar.muli %pool, %draft_pos_bytes : i64
   %draft_bytes = scalar.muli %draft_plane_bytes, %draft_planes : i64
   %carry_on = scf.select %on, %carry_bytes, %c0_i64 : i64
@@ -182,7 +182,7 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
     %region_at = index.constant 104 : offset
     %region = buffer.view %geometry[%region_at] : buffer -> view<5xi64>
     %c9_i64 = scalar.constant 9 : i64
-    %draft_block_bytes = scalar.constant 512 : i64
+    %draft_block_bytes = scalar.constant 21760 : i64
     view.store %c9_i64, %region[0] : i64, view<5xi64>
     view.store %c0_i64, %region[1] : i64, view<5xi64>
     view.store %draft_planes, %region[2] : i64, view<5xi64>

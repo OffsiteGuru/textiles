@@ -11,7 +11,7 @@ from loom.model import ModelCard
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MEASURED = "044a9e85f815fde800e9900035c23e7b439c22f0a71c01cf87318c00c5e7a9c2"
+MEASURED = "c0b16ffe66ca58b082d64161f9ecb6b0d4177aa57f9b2d2e4844f9234a055b4e"
 
 
 class PackageTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(exec_cfg["context_capacity"], 1048576)
             self.assertEqual(exec_cfg["prefill_capacity"], 4096)
             self.assertEqual(exec_cfg["draft_depth"], 7)
-            self.assertEqual(exec_cfg["prefix_cache_capacity"], 2)
+            self.assertEqual(exec_cfg["prefix_cache_capacity"], 16)
             self.assertEqual(exec_cfg["session_cache_capacity"], 0)
             weights = [p for p in selection.files if p.startswith("parameter/")]
             self.assertEqual(weights.count("parameter/vision.safetensors"), 1)

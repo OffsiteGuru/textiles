@@ -270,7 +270,7 @@ kernel.def export("ctx_save") @ctx_save() {
   kernel.launch.config workgroups(%groups, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%res: buffer, %carry: buffer) {
   %src = index.constant 50331648 : offset
-  %dst = index.constant 713043968 : offset
+  %dst = index.constant 12288 : offset
   %x = buffer.view %res[%src] : buffer -> view<112x128xi32>
   %y = buffer.view %carry[%dst] : buffer -> view<112x128xi32>
   %g = kernel.workgroup.id<x> : index
@@ -21247,7 +21247,7 @@ kernel.def export("dsa4096_carry_proj_knorm") @dsa4096_carry_proj_knorm() {
   %threads = index.constant 32 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%groups, %rows, %unit) workgroup_size(%threads, %unit, %unit) : index
-} launch(%input: buffer, %gain: buffer, %bias: buffer, %cache_buf: buffer, %base_o: offset, %positions: buffer, %row_of_tok: buffer) {
+} launch(%row_origins: buffer, %input: buffer, %gain: buffer, %bias: buffer, %cache_buf: buffer, %positions: buffer, %row_of_tok: buffer) {
   %off = index.constant 0 : offset
   %group = kernel.workgroup.id<x> : index
   %tid = kernel.workitem.id<x> : index
@@ -21263,18 +21263,19 @@ kernel.def export("dsa4096_carry_proj_knorm") @dsa4096_carry_proj_knorm() {
   scf.if %live {
     %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
     %row = index.cast %rb : i32 to index
-    %rstride = index.constant 713363712 : offset
-    %rrel = index.scale %row, %rstride : index, offset -> offset
-    %dst_o = index.add %base_o, %rrel : offset
+    %idx = index.cast %p : i32 to index
+    %pos_idx = index.assume %idx [range(%idx, 0, 1048575)] : index
+    %pg_zero = index.constant 0 : offset
+    %pg_off, %slot = func.call @dsa_page_slot(%row_origins, %row, %pos_idx, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ikq_d = index.constant 17408 : offset
+    %pg_iks_d = index.constant 21504 : offset
+    %pg_ikq_o = index.add %pg_off, %pg_ikq_d : offset
+    %pg_iks_o = index.add %pg_off, %pg_iks_d : offset
     %x = buffer.view %input[%off] : buffer -> view<4096x32x4xf32>
     %g = buffer.view %gain[%off] : buffer -> view<32x4xbf16>
     %b = buffer.view %bias[%off] : buffer -> view<32x4xbf16>
-    %y = buffer.view %cache_buf[%dst_o] : buffer -> view<1048576x32x4xi8>
-    %ys_delta = index.constant 134217728 : offset
-    %ys_off = index.add %dst_o, %ys_delta : offset
-    %ys = buffer.view %cache_buf[%ys_off] : buffer -> view<1048576x4xf16>
-    %idx = index.cast %p : i32 to index
-    %slot = index.assume %idx [range(%idx, 0, 1048575)] : index
+    %y = buffer.view %cache_buf[%pg_ikq_o] : buffer -> view<32x32x4xi8>
+    %ys = buffer.view %cache_buf[%pg_iks_o] : buffer -> view<32x4xf16>
     %seed = scalar.constant 0.0 : f32
     %size = scalar.constant 128.0 : f32
     %eps = scalar.constant 1.0e-6 : f32
@@ -21326,14 +21327,14 @@ kernel.def export("dsa4096_carry_proj_knorm") @dsa4096_carry_proj_knorm() {
     %q8k_cl1 = vector.minnumf %q8k_cl0, %q8k_hi : vector<4xf32>
     %q8k_rnd = vector.roundevenf %q8k_cl1 : vector<4xf32>
     %q8k_qi = vector.fptosi %q8k_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8k_qi, %y[%slot, %tid, 0] : vector<4xi8>, view<1048576x32x4xi8>
+    vector.store %q8k_qi, %y[%slot, %tid, 0] : vector<4xi8>, view<32x32x4xi8>
     %q8k_c8 = index.constant 8 : index
     %q8k_i0 = index.constant 0 : index
     %q8k_blk = index.div %tid, %q8k_c8 : index
     %q8k_sub = index.rem %tid, %q8k_c8 : index
     %q8k_is_b0 = index.cmp eq, %q8k_sub, %q8k_i0 : index
     scf.if %q8k_is_b0 {
-      view.store %q8k_sc_h, %ys[%slot, %q8k_blk] : f16, view<1048576x4xf16>
+      view.store %q8k_sc_h, %ys[%slot, %q8k_blk] : f16, view<32x4xf16>
     }
   }
   kernel.return
@@ -21345,7 +21346,7 @@ kernel.def export("dsa4096_carry_append") @dsa4096_carry_append() {
   %wg = index.constant 64 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %unit) workgroup_size(%wg, %unit, %unit) : index
-} launch(%buf_pos: buffer, %row_of_tok: buffer, %buf_k: buffer, %buf_v: buffer, %cache_buf: buffer, %k_off: offset, %v_off: offset) {
+} launch(%row_origins: buffer, %buf_pos: buffer, %row_of_tok: buffer, %buf_k: buffer, %buf_v: buffer, %cache_buf: buffer) {
   %o = index.constant 0 : offset
   %pos = buffer.view %buf_pos[%o] : buffer -> view<4096xi32>
   %rows = buffer.view %row_of_tok[%o] : buffer -> view<4096xi32>
@@ -21361,22 +21362,22 @@ kernel.def export("dsa4096_carry_append") @dsa4096_carry_append() {
   scf.if %live {
     %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
     %row = index.cast %rb : i32 to index
-    %rstride = index.constant 713363712 : offset
-    %rrel = index.scale %row, %rstride : index, offset -> offset
-    %ko = index.add %k_off, %rrel : offset
-    %vo = index.add %v_off, %rrel : offset
+    %raw = index.cast %p : i32 to index
+    %pos_idx = index.assume %raw [range(%raw, 0, 1048575)] : index
+    %pg_zero = index.constant 0 : offset
+    %pg_off, %t = func.call @dsa_page_slot(%row_origins, %row, %pos_idx, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ks_d = index.constant 8192 : offset
+    %pg_vq_d = index.constant 8704 : offset
+    %pg_vs_d = index.constant 16896 : offset
+    %pg_ks_o = index.add %pg_off, %pg_ks_d : offset
+    %pg_vq_o = index.add %pg_off, %pg_vq_d : offset
+    %pg_vs_o = index.add %pg_off, %pg_vs_d : offset
     %k = buffer.view %buf_k[%o] : buffer -> view<4096x64x4xf32>
     %v = buffer.view %buf_v[%o] : buffer -> view<4096x64x4xf32>
-    %keys = buffer.view %cache_buf[%ko] : buffer -> view<1048576x64x4xi8>
-    %ks_delta = index.constant 268435456 : offset
-    %ks_off = index.add %ko, %ks_delta : offset
-    %keys_s = buffer.view %cache_buf[%ks_off] : buffer -> view<1048576x8xf16>
-    %vals = buffer.view %cache_buf[%vo] : buffer -> view<1048576x64x4xi8>
-    %vs_delta = index.constant 268435456 : offset
-    %vs_off = index.add %vo, %vs_delta : offset
-    %vals_s = buffer.view %cache_buf[%vs_off] : buffer -> view<1048576x8xf16>
-    %raw = index.cast %p : i32 to index
-    %t = index.assume %raw [range(%raw, 0, 1048575)] : index
+    %keys = buffer.view %cache_buf[%pg_off] : buffer -> view<32x64x4xi8>
+    %keys_s = buffer.view %cache_buf[%pg_ks_o] : buffer -> view<32x8xf16>
+    %vals = buffer.view %cache_buf[%pg_vq_o] : buffer -> view<32x64x4xi8>
+    %vals_s = buffer.view %cache_buf[%pg_vs_o] : buffer -> view<32x8xf16>
     %key = vector.load %k[%r, %l, 0] : view<4096x64x4xf32> -> vector<4xf32>
     %val = vector.load %v[%r, %l, 0] : view<4096x64x4xf32> -> vector<4xf32>
     %q8ak_av = vector.absf %key : vector<4xf32>
@@ -21408,14 +21409,14 @@ kernel.def export("dsa4096_carry_append") @dsa4096_carry_append() {
     %q8ak_cl1 = vector.minnumf %q8ak_cl0, %q8ak_hi : vector<4xf32>
     %q8ak_rnd = vector.roundevenf %q8ak_cl1 : vector<4xf32>
     %q8ak_qi = vector.fptosi %q8ak_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+    vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
     %q8ak_c8 = index.constant 8 : index
     %q8ak_i0 = index.constant 0 : index
     %q8ak_blk = index.div %l, %q8ak_c8 : index
     %q8ak_sub = index.rem %l, %q8ak_c8 : index
     %q8ak_is_b0 = index.cmp eq, %q8ak_sub, %q8ak_i0 : index
     scf.if %q8ak_is_b0 {
-      view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<1048576x8xf16>
+      view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<32x8xf16>
     }
     %q8av_av = vector.absf %val : vector<4xf32>
     %q8av_z0 = scalar.constant 0.0 : f32
@@ -21446,14 +21447,14 @@ kernel.def export("dsa4096_carry_append") @dsa4096_carry_append() {
     %q8av_cl1 = vector.minnumf %q8av_cl0, %q8av_hi : vector<4xf32>
     %q8av_rnd = vector.roundevenf %q8av_cl1 : vector<4xf32>
     %q8av_qi = vector.fptosi %q8av_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+    vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
     %q8av_c8 = index.constant 8 : index
     %q8av_i0 = index.constant 0 : index
     %q8av_blk = index.div %l, %q8av_c8 : index
     %q8av_sub = index.rem %l, %q8av_c8 : index
     %q8av_is_b0 = index.cmp eq, %q8av_sub, %q8av_i0 : index
     scf.if %q8av_is_b0 {
-      view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<1048576x8xf16>
+      view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<32x8xf16>
     }
   }
   kernel.return
@@ -34767,7 +34768,7 @@ kernel.def export("mtp_short_pick_gate") @mtp_short_pick_gate() {
       %mapped = scf.if %low -> (i32) {
         scf.yield %winner : i32
       } else {
-        %ctx_off = index.constant 713043968 : offset
+        %ctx_off = index.constant 12288 : offset
         %ctx = buffer.view %carry[%ctx_off] : buffer -> view<14336xi32>
         %raw = scalar.subi %winner, %prefix : i32
         %band_r = index.cast %raw : i32 to index
@@ -40740,7 +40741,7 @@ kernel.def export("mtp_short_head") @mtp_short_head() {
   %w = buffer.view %weights[%o] : buffer -> view<50331648x8xi8>
   %y = buffer.view %out[%o] : buffer -> view<47104x1xf32>
   %slot = kernel.workgroup.id<x> : index
-  %ctx_off = index.constant 713043968 : offset
+  %ctx_off = index.constant 12288 : offset
   %ctx = buffer.view %carry[%ctx_off] : buffer -> view<14336xi32>
   %prefix = index.constant 32768 : index
   %low = index.cmp ult, %slot, %prefix : index
@@ -40849,7 +40850,7 @@ kernel.def export("mtp_short_pick") @mtp_short_pick() {
   %cand = scf.select %match, %token, %none : i32
   %winner = kernel.workgroup.reduce<minsi> %cand : i32
   %slot = index.cast %winner : i32 to index
-  %ctx_off = index.constant 713043968 : offset
+  %ctx_off = index.constant 12288 : offset
   %ctx = buffer.view %carry[%ctx_off] : buffer -> view<14336xi32>
   %prefix = index.constant 32768 : index
   %low = index.cmp ult, %slot, %prefix : index
@@ -42338,8 +42339,8 @@ kernel.def export("ctx_save_multi") @ctx_save_multi() {
       %row32 = view.load %recs[%s, 3] : view<4x9xi32> -> i32
       %rb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
       %row = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
-      %coff = index.constant 713043968 : offset
+      %cstride = index.constant 331776 : offset
+      %coff = index.constant 12288 : offset
       %crel = index.scale %row, %cstride : index, offset -> offset
       %dst_off = index.add %crel, %coff : offset
       %x = buffer.view %res[%tail] : buffer -> view<4x112x128xi32>
@@ -82212,7 +82213,7 @@ kernel.def export("mtp_prep_1") @mtp_prep_1() {
     view.store %ev, %eo[%s, %col] : f32, view<1x3072xf32>
     %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
     %row = index.cast %rowb : i32 to index
-    %cstride = index.constant 713363712 : offset
+    %cstride = index.constant 331776 : offset
     %crel = index.scale %row, %cstride : index, offset -> offset
     %cv = buffer.view %carry[%crel] : buffer -> view<3072xf32>
     %hv = view.load %cv[%col] : view<3072xf32> -> f32
@@ -82437,8 +82438,8 @@ kernel.def export("mtp_short_head_1") @mtp_short_head_1() {
     scf.if %live {
       %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
       %rid = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
-      %ctx_off = index.constant 713043968 : offset
+      %cstride = index.constant 331776 : offset
+      %ctx_off = index.constant 12288 : offset
       %crel = index.scale %rid, %cstride : index, offset -> offset
       %co = index.add %ctx_off, %crel : offset
       %ctx = buffer.view %carry[%co] : buffer -> view<14336xi32>
@@ -82557,8 +82558,8 @@ kernel.def export("mtp_short_pick_1") @mtp_short_pick_1() {
       } else {
         %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
         %row_id = index.cast %rb : i32 to index
-        %cstride = index.constant 713363712 : offset
-        %coff = index.constant 713043968 : offset
+        %cstride = index.constant 331776 : offset
+        %coff = index.constant 12288 : offset
         %crel = index.scale %row_id, %cstride : index, offset -> offset
         %ctx_o = index.add %crel, %coff : offset
         %ctx = buffer.view %carry[%ctx_o] : buffer -> view<14336xi32>
@@ -90260,7 +90261,7 @@ kernel.def export("mtp_prep_2") @mtp_prep_2() {
     view.store %ev, %eo[%s, %col] : f32, view<2x3072xf32>
     %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
     %row = index.cast %rowb : i32 to index
-    %cstride = index.constant 713363712 : offset
+    %cstride = index.constant 331776 : offset
     %crel = index.scale %row, %cstride : index, offset -> offset
     %cv = buffer.view %carry[%crel] : buffer -> view<3072xf32>
     %hv = view.load %cv[%col] : view<3072xf32> -> f32
@@ -90635,8 +90636,8 @@ kernel.def export("mtp_short_head_2") @mtp_short_head_2() {
     scf.if %live {
       %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
       %rid = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
-      %ctx_off = index.constant 713043968 : offset
+      %cstride = index.constant 331776 : offset
+      %ctx_off = index.constant 12288 : offset
       %crel = index.scale %rid, %cstride : index, offset -> offset
       %co = index.add %ctx_off, %crel : offset
       %ctx = buffer.view %carry[%co] : buffer -> view<14336xi32>
@@ -90755,8 +90756,8 @@ kernel.def export("mtp_short_pick_2") @mtp_short_pick_2() {
       } else {
         %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
         %row_id = index.cast %rb : i32 to index
-        %cstride = index.constant 713363712 : offset
-        %coff = index.constant 713043968 : offset
+        %cstride = index.constant 331776 : offset
+        %coff = index.constant 12288 : offset
         %crel = index.scale %row_id, %cstride : index, offset -> offset
         %ctx_o = index.add %crel, %coff : offset
         %ctx = buffer.view %carry[%ctx_o] : buffer -> view<14336xi32>
@@ -90792,7 +90793,7 @@ kernel.def export("dsa2_carry_proj_knorm") @dsa2_carry_proj_knorm() {
   %threads = index.constant 32 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%groups, %rows, %unit) workgroup_size(%threads, %unit, %unit) : index
-} launch(%input: buffer, %gain: buffer, %bias: buffer, %cache_buf: buffer, %base_o: offset, %positions: buffer, %row_of_tok: buffer) {
+} launch(%row_origins: buffer, %input: buffer, %gain: buffer, %bias: buffer, %cache_buf: buffer, %positions: buffer, %row_of_tok: buffer) {
   %off = index.constant 0 : offset
   %group = kernel.workgroup.id<x> : index
   %tid = kernel.workitem.id<x> : index
@@ -90808,18 +90809,19 @@ kernel.def export("dsa2_carry_proj_knorm") @dsa2_carry_proj_knorm() {
   scf.if %live {
     %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
     %row = index.cast %rb : i32 to index
-    %rstride = index.constant 713363712 : offset
-    %rrel = index.scale %row, %rstride : index, offset -> offset
-    %dst_o = index.add %base_o, %rrel : offset
+    %idx = index.cast %p : i32 to index
+    %pos_idx = index.assume %idx [range(%idx, 0, 1048575)] : index
+    %pg_zero = index.constant 0 : offset
+    %pg_off, %slot = func.call @dsa_page_slot(%row_origins, %row, %pos_idx, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ikq_d = index.constant 17408 : offset
+    %pg_iks_d = index.constant 21504 : offset
+    %pg_ikq_o = index.add %pg_off, %pg_ikq_d : offset
+    %pg_iks_o = index.add %pg_off, %pg_iks_d : offset
     %x = buffer.view %input[%off] : buffer -> view<2x32x4xf32>
     %g = buffer.view %gain[%off] : buffer -> view<32x4xbf16>
     %b = buffer.view %bias[%off] : buffer -> view<32x4xbf16>
-    %y = buffer.view %cache_buf[%dst_o] : buffer -> view<1048576x32x4xi8>
-    %ys_delta = index.constant 134217728 : offset
-    %ys_off = index.add %dst_o, %ys_delta : offset
-    %ys = buffer.view %cache_buf[%ys_off] : buffer -> view<1048576x4xf16>
-    %idx = index.cast %p : i32 to index
-    %slot = index.assume %idx [range(%idx, 0, 1048575)] : index
+    %y = buffer.view %cache_buf[%pg_ikq_o] : buffer -> view<32x32x4xi8>
+    %ys = buffer.view %cache_buf[%pg_iks_o] : buffer -> view<32x4xf16>
     %seed = scalar.constant 0.0 : f32
     %size = scalar.constant 128.0 : f32
     %eps = scalar.constant 1.0e-6 : f32
@@ -90871,14 +90873,14 @@ kernel.def export("dsa2_carry_proj_knorm") @dsa2_carry_proj_knorm() {
     %q8k_cl1 = vector.minnumf %q8k_cl0, %q8k_hi : vector<4xf32>
     %q8k_rnd = vector.roundevenf %q8k_cl1 : vector<4xf32>
     %q8k_qi = vector.fptosi %q8k_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8k_qi, %y[%slot, %tid, 0] : vector<4xi8>, view<1048576x32x4xi8>
+    vector.store %q8k_qi, %y[%slot, %tid, 0] : vector<4xi8>, view<32x32x4xi8>
     %q8k_c8 = index.constant 8 : index
     %q8k_i0 = index.constant 0 : index
     %q8k_blk = index.div %tid, %q8k_c8 : index
     %q8k_sub = index.rem %tid, %q8k_c8 : index
     %q8k_is_b0 = index.cmp eq, %q8k_sub, %q8k_i0 : index
     scf.if %q8k_is_b0 {
-      view.store %q8k_sc_h, %ys[%slot, %q8k_blk] : f16, view<1048576x4xf16>
+      view.store %q8k_sc_h, %ys[%slot, %q8k_blk] : f16, view<32x4xf16>
     }
   }
   kernel.return
@@ -90890,7 +90892,7 @@ kernel.def export("dsa2_carry_append") @dsa2_carry_append() {
   %wg = index.constant 64 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %unit) workgroup_size(%wg, %unit, %unit) : index
-} launch(%buf_pos: buffer, %row_of_tok: buffer, %buf_k: buffer, %buf_v: buffer, %cache_buf: buffer, %k_off: offset, %v_off: offset) {
+} launch(%row_origins: buffer, %buf_pos: buffer, %row_of_tok: buffer, %buf_k: buffer, %buf_v: buffer, %cache_buf: buffer) {
   %o = index.constant 0 : offset
   %pos = buffer.view %buf_pos[%o] : buffer -> view<2xi32>
   %rows = buffer.view %row_of_tok[%o] : buffer -> view<2xi32>
@@ -90906,22 +90908,22 @@ kernel.def export("dsa2_carry_append") @dsa2_carry_append() {
   scf.if %live {
     %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
     %row = index.cast %rb : i32 to index
-    %rstride = index.constant 713363712 : offset
-    %rrel = index.scale %row, %rstride : index, offset -> offset
-    %ko = index.add %k_off, %rrel : offset
-    %vo = index.add %v_off, %rrel : offset
+    %raw = index.cast %p : i32 to index
+    %pos_idx = index.assume %raw [range(%raw, 0, 1048575)] : index
+    %pg_zero = index.constant 0 : offset
+    %pg_off, %t = func.call @dsa_page_slot(%row_origins, %row, %pos_idx, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ks_d = index.constant 8192 : offset
+    %pg_vq_d = index.constant 8704 : offset
+    %pg_vs_d = index.constant 16896 : offset
+    %pg_ks_o = index.add %pg_off, %pg_ks_d : offset
+    %pg_vq_o = index.add %pg_off, %pg_vq_d : offset
+    %pg_vs_o = index.add %pg_off, %pg_vs_d : offset
     %k = buffer.view %buf_k[%o] : buffer -> view<2x64x4xf32>
     %v = buffer.view %buf_v[%o] : buffer -> view<2x64x4xf32>
-    %keys = buffer.view %cache_buf[%ko] : buffer -> view<1048576x64x4xi8>
-    %ks_delta = index.constant 268435456 : offset
-    %ks_off = index.add %ko, %ks_delta : offset
-    %keys_s = buffer.view %cache_buf[%ks_off] : buffer -> view<1048576x8xf16>
-    %vals = buffer.view %cache_buf[%vo] : buffer -> view<1048576x64x4xi8>
-    %vs_delta = index.constant 268435456 : offset
-    %vs_off = index.add %vo, %vs_delta : offset
-    %vals_s = buffer.view %cache_buf[%vs_off] : buffer -> view<1048576x8xf16>
-    %raw = index.cast %p : i32 to index
-    %t = index.assume %raw [range(%raw, 0, 1048575)] : index
+    %keys = buffer.view %cache_buf[%pg_off] : buffer -> view<32x64x4xi8>
+    %keys_s = buffer.view %cache_buf[%pg_ks_o] : buffer -> view<32x8xf16>
+    %vals = buffer.view %cache_buf[%pg_vq_o] : buffer -> view<32x64x4xi8>
+    %vals_s = buffer.view %cache_buf[%pg_vs_o] : buffer -> view<32x8xf16>
     %key = vector.load %k[%r, %l, 0] : view<2x64x4xf32> -> vector<4xf32>
     %val = vector.load %v[%r, %l, 0] : view<2x64x4xf32> -> vector<4xf32>
     %q8ak_av = vector.absf %key : vector<4xf32>
@@ -90953,14 +90955,14 @@ kernel.def export("dsa2_carry_append") @dsa2_carry_append() {
     %q8ak_cl1 = vector.minnumf %q8ak_cl0, %q8ak_hi : vector<4xf32>
     %q8ak_rnd = vector.roundevenf %q8ak_cl1 : vector<4xf32>
     %q8ak_qi = vector.fptosi %q8ak_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+    vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
     %q8ak_c8 = index.constant 8 : index
     %q8ak_i0 = index.constant 0 : index
     %q8ak_blk = index.div %l, %q8ak_c8 : index
     %q8ak_sub = index.rem %l, %q8ak_c8 : index
     %q8ak_is_b0 = index.cmp eq, %q8ak_sub, %q8ak_i0 : index
     scf.if %q8ak_is_b0 {
-      view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<1048576x8xf16>
+      view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<32x8xf16>
     }
     %q8av_av = vector.absf %val : vector<4xf32>
     %q8av_z0 = scalar.constant 0.0 : f32
@@ -90991,14 +90993,14 @@ kernel.def export("dsa2_carry_append") @dsa2_carry_append() {
     %q8av_cl1 = vector.minnumf %q8av_cl0, %q8av_hi : vector<4xf32>
     %q8av_rnd = vector.roundevenf %q8av_cl1 : vector<4xf32>
     %q8av_qi = vector.fptosi %q8av_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+    vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
     %q8av_c8 = index.constant 8 : index
     %q8av_i0 = index.constant 0 : index
     %q8av_blk = index.div %l, %q8av_c8 : index
     %q8av_sub = index.rem %l, %q8av_c8 : index
     %q8av_is_b0 = index.cmp eq, %q8av_sub, %q8av_i0 : index
     scf.if %q8av_is_b0 {
-      view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<1048576x8xf16>
+      view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<32x8xf16>
     }
   }
   kernel.return
@@ -91011,7 +91013,7 @@ kernel.def export("dsa2_carry_score") @dsa2_carry_score() {
   %wave = index.constant 32 : index
   %c1 = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %gz) workgroup_size(%wave, %c1, %c1) : index
-} launch(%pos: buffer, %row_of_tok: buffer, %q: buffer, %weights: buffer, %cache_buf: buffer, %base_o: offset, %scores: buffer) {
+} launch(%row_origins: buffer, %pos: buffer, %row_of_tok: buffer, %q: buffer, %weights: buffer, %cache_buf: buffer, %scores: buffer) {
   %off = index.constant 0 : offset
   %blk_wg = kernel.workgroup.id<y> : index
   %tok = kernel.workgroup.id<z> : index
@@ -91050,15 +91052,8 @@ kernel.def export("dsa2_carry_score") @dsa2_carry_score() {
     scf.if %live {
       %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %rstride = index.constant 713363712 : offset
-      %rrel = index.scale %row_id, %rstride : index, offset -> offset
-      %ko = index.add %base_o, %rrel : offset
       %x = buffer.view %q[%off] : buffer -> view<2x4x128xf32>
       %w = buffer.view %weights[%off] : buffer -> view<2x4xf32>
-      %k = buffer.view %cache_buf[%ko] : buffer -> view<1048576x128xi8>
-      %ks_delta = index.constant 134217728 : offset
-      %ks_off = index.add %ko, %ks_delta : offset
-      %ks_idx = buffer.view %cache_buf[%ks_off] : buffer -> view<1048576x4xf16>
       %y = buffer.view %scores[%off] : buffer -> view<2x1048576xf32>
       %f0 = scalar.constant 0.0 : f32
       %c0 = index.constant 0 : index
@@ -91070,13 +91065,25 @@ kernel.def export("dsa2_carry_score") @dsa2_carry_score() {
       %s32 = index.cast %s : index to i32
       %valid = scalar.cmpi sge, %p0, %s32 : i32
       %safe = scf.select %valid, %s, %base : index
+      %pg_zero = index.constant 0 : offset
+      %pg_base_b = index.assume %base [range(%base, 0, 1048572)] : index
+      %pg_off, %pg_bslot = func.call @dsa_page_slot(%row_origins, %row_id, %pg_base_b, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+      %pg_sslot_r = index.add %pg_bslot, %row : index
+      %pg_sslot = index.assume %pg_sslot_r [range(%pg_sslot_r, 0, 31)] : index
+      %pg_slot = scf.select %valid, %pg_sslot, %pg_bslot : index
+      %pg_ikq_d = index.constant 17408 : offset
+      %pg_iks_d = index.constant 21504 : offset
+      %pg_ikq_o = index.add %pg_off, %pg_ikq_d : offset
+      %pg_iks_o = index.add %pg_off, %pg_iks_d : offset
+      %k = buffer.view %cache_buf[%pg_ikq_o] : buffer -> view<32x128xi8>
+      %ks_idx = buffer.view %cache_buf[%pg_iks_o] : buffer -> view<32x4xf16>
       %part = index.rem %lane, %c8 : index
       %d = index.mul %part, %c16 : index
-      %key_qi = vector.load %k[%safe, %d] : view<1048576x128xi8> -> vector<16xi8>
+      %key_qi = vector.load %k[%pg_slot, %d] : view<32x128xi8> -> vector<16xi8>
       %key_qf = vector.sitofp %key_qi : vector<16xi8> to vector<16xf32>
       %key_c32 = index.constant 32 : index
       %key_blk = index.div %d, %key_c32 : index
-      %key_sh = view.load %ks_idx[%safe, %key_blk] : view<1048576x4xf16> -> f16
+      %key_sh = view.load %ks_idx[%pg_slot, %key_blk] : view<32x4xf16> -> f16
       %key_sf = scalar.extf %key_sh : f16 to f32
       %key_sv = vector.splat %key_sf : vector<16xf32>
       %key = vector.mulf %key_qf, %key_sv : vector<16xf32>
@@ -91150,7 +91157,7 @@ kernel.def export("dsa2_carry_scores") @dsa2_carry_scores() {
   %wg = index.constant 32 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %unit) workgroup_size(%wg, %unit, %unit) : index
-} launch(%buf_pos: buffer, %buf_q: buffer, %buf_keys: buffer, %buf_indices: buffer, %buf_scores: buffer, %row_of_tok: buffer, %base_o: offset) {
+} launch(%row_origins: buffer, %buf_pos: buffer, %buf_q: buffer, %buf_keys: buffer, %buf_indices: buffer, %buf_scores: buffer, %row_of_tok: buffer) {
   %o = index.constant 0 : offset
   %pos = buffer.view %buf_pos[%o] : buffer -> view<2xi32>
   %q = buffer.view %buf_q[%o] : buffer -> view<2x4x4x32x8xf32>
@@ -91165,13 +91172,7 @@ kernel.def export("dsa2_carry_scores") @dsa2_carry_scores() {
   %rt_safe = scf.select %rt_ok, %rt_raw, %rt_z : i32
   %rt_b = scalar.assume %rt_safe [range(%rt_safe, 0, 3)] : i32
   %rt_idx = index.cast %rt_b : i32 to index
-  %rt_stride = index.constant 713363712 : offset
-  %rt_rel = index.scale %rt_idx, %rt_stride : index, offset -> offset
-  %rt_off = index.add %base_o, %rt_rel : offset
-  %keys = buffer.view %buf_keys[%rt_off] : buffer -> view<1048576x32x8xi8>
-  %ks_delta = index.constant 268435456 : offset
-  %ks_off = index.add %rt_off, %ks_delta : offset
-  %keys_s = buffer.view %buf_keys[%ks_off] : buffer -> view<1048576x8xf16>
+  %pg_zero = index.constant 0 : offset
   %l = kernel.workitem.id<x> : index
   %i0 = index.constant 0 : index
   %i1 = index.constant 1 : index
@@ -91211,35 +91212,52 @@ kernel.def export("dsa2_carry_scores") @dsa2_carry_scores() {
   %q1 = vector.load %q[%r, %block, 1, %l, 0] : view<2x4x4x32x8xf32> -> vector<8xf32>
   %q2 = vector.load %q[%r, %block, 2, %l, 0] : view<2x4x4x32x8xf32> -> vector<8xf32>
   %q3 = vector.load %q[%r, %block, 3, %l, 0] : view<2x4x4x32x8xf32> -> vector<8xf32>
+  %pg_ks_d = index.constant 8192 : offset
+  %pg_k0_o, %pg_k0_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t0, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+  %pg_ks0_o = index.add %pg_k0_o, %pg_ks_d : offset
+  %pg_keys_0 = buffer.view %buf_keys[%pg_k0_o] : buffer -> view<32x32x8xi8>
+  %pg_keys_s0 = buffer.view %buf_keys[%pg_ks0_o] : buffer -> view<32x8xf16>
   %dq_k0_c4 = index.constant 4 : index
   %dq_k0_blk = index.div %l, %dq_k0_c4 : index
-  %dq_k0_qi = vector.load %keys[%t0, %l, 0] : view<1048576x32x8xi8> -> vector<8xi8>
+  %dq_k0_qi = vector.load %pg_keys_0[%pg_k0_s, %l, 0] : view<32x32x8xi8> -> vector<8xi8>
   %dq_k0_qf = vector.sitofp %dq_k0_qi : vector<8xi8> to vector<8xf32>
-  %dq_k0_sh = view.load %keys_s[%t0, %dq_k0_blk] : view<1048576x8xf16> -> f16
+  %dq_k0_sh = view.load %pg_keys_s0[%pg_k0_s, %dq_k0_blk] : view<32x8xf16> -> f16
   %dq_k0_sf = scalar.extf %dq_k0_sh : f16 to f32
   %dq_k0_sv = vector.splat %dq_k0_sf : vector<8xf32>
   %k0 = vector.mulf %dq_k0_qf, %dq_k0_sv : vector<8xf32>
+  %pg_k1_o, %pg_k1_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t1, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+  %pg_ks1_o = index.add %pg_k1_o, %pg_ks_d : offset
+  %pg_keys_1 = buffer.view %buf_keys[%pg_k1_o] : buffer -> view<32x32x8xi8>
+  %pg_keys_s1 = buffer.view %buf_keys[%pg_ks1_o] : buffer -> view<32x8xf16>
   %dq_k1_c4 = index.constant 4 : index
   %dq_k1_blk = index.div %l, %dq_k1_c4 : index
-  %dq_k1_qi = vector.load %keys[%t1, %l, 0] : view<1048576x32x8xi8> -> vector<8xi8>
+  %dq_k1_qi = vector.load %pg_keys_1[%pg_k1_s, %l, 0] : view<32x32x8xi8> -> vector<8xi8>
   %dq_k1_qf = vector.sitofp %dq_k1_qi : vector<8xi8> to vector<8xf32>
-  %dq_k1_sh = view.load %keys_s[%t1, %dq_k1_blk] : view<1048576x8xf16> -> f16
+  %dq_k1_sh = view.load %pg_keys_s1[%pg_k1_s, %dq_k1_blk] : view<32x8xf16> -> f16
   %dq_k1_sf = scalar.extf %dq_k1_sh : f16 to f32
   %dq_k1_sv = vector.splat %dq_k1_sf : vector<8xf32>
   %k1 = vector.mulf %dq_k1_qf, %dq_k1_sv : vector<8xf32>
+  %pg_k2_o, %pg_k2_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t2, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+  %pg_ks2_o = index.add %pg_k2_o, %pg_ks_d : offset
+  %pg_keys_2 = buffer.view %buf_keys[%pg_k2_o] : buffer -> view<32x32x8xi8>
+  %pg_keys_s2 = buffer.view %buf_keys[%pg_ks2_o] : buffer -> view<32x8xf16>
   %dq_k2_c4 = index.constant 4 : index
   %dq_k2_blk = index.div %l, %dq_k2_c4 : index
-  %dq_k2_qi = vector.load %keys[%t2, %l, 0] : view<1048576x32x8xi8> -> vector<8xi8>
+  %dq_k2_qi = vector.load %pg_keys_2[%pg_k2_s, %l, 0] : view<32x32x8xi8> -> vector<8xi8>
   %dq_k2_qf = vector.sitofp %dq_k2_qi : vector<8xi8> to vector<8xf32>
-  %dq_k2_sh = view.load %keys_s[%t2, %dq_k2_blk] : view<1048576x8xf16> -> f16
+  %dq_k2_sh = view.load %pg_keys_s2[%pg_k2_s, %dq_k2_blk] : view<32x8xf16> -> f16
   %dq_k2_sf = scalar.extf %dq_k2_sh : f16 to f32
   %dq_k2_sv = vector.splat %dq_k2_sf : vector<8xf32>
   %k2 = vector.mulf %dq_k2_qf, %dq_k2_sv : vector<8xf32>
+  %pg_k3_o, %pg_k3_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t3, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+  %pg_ks3_o = index.add %pg_k3_o, %pg_ks_d : offset
+  %pg_keys_3 = buffer.view %buf_keys[%pg_k3_o] : buffer -> view<32x32x8xi8>
+  %pg_keys_s3 = buffer.view %buf_keys[%pg_ks3_o] : buffer -> view<32x8xf16>
   %dq_k3_c4 = index.constant 4 : index
   %dq_k3_blk = index.div %l, %dq_k3_c4 : index
-  %dq_k3_qi = vector.load %keys[%t3, %l, 0] : view<1048576x32x8xi8> -> vector<8xi8>
+  %dq_k3_qi = vector.load %pg_keys_3[%pg_k3_s, %l, 0] : view<32x32x8xi8> -> vector<8xi8>
   %dq_k3_qf = vector.sitofp %dq_k3_qi : vector<8xi8> to vector<8xf32>
-  %dq_k3_sh = view.load %keys_s[%t3, %dq_k3_blk] : view<1048576x8xf16> -> f16
+  %dq_k3_sh = view.load %pg_keys_s3[%pg_k3_s, %dq_k3_blk] : view<32x8xf16> -> f16
   %dq_k3_sf = scalar.extf %dq_k3_sh : f16 to f32
   %dq_k3_sv = vector.splat %dq_k3_sf : vector<8xf32>
   %k3 = vector.mulf %dq_k3_qf, %dq_k3_sv : vector<8xf32>
@@ -91326,7 +91344,7 @@ kernel.def export("dsa2_carry_value") @dsa2_carry_value() {
   %wg = index.constant 32 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %unit) workgroup_size(%wg, %unit, %unit) : index
-} launch(%buf_pos: buffer, %buf_probs: buffer, %buf_vals: buffer, %buf_indices: buffer, %buf_out: buffer, %row_of_tok: buffer, %base_o: offset) {
+} launch(%row_origins: buffer, %buf_pos: buffer, %buf_probs: buffer, %buf_vals: buffer, %buf_indices: buffer, %buf_out: buffer, %row_of_tok: buffer) {
   %o = index.constant 0 : offset
   %pos = buffer.view %buf_pos[%o] : buffer -> view<2xi32>
   %probs = buffer.view %buf_probs[%o] : buffer -> view<2x4x4x512x4xf32>
@@ -91341,13 +91359,7 @@ kernel.def export("dsa2_carry_value") @dsa2_carry_value() {
   %rt_safe = scf.select %rt_ok, %rt_raw, %rt_z : i32
   %rt_b = scalar.assume %rt_safe [range(%rt_safe, 0, 3)] : i32
   %rt_idx = index.cast %rt_b : i32 to index
-  %rt_stride = index.constant 713363712 : offset
-  %rt_rel = index.scale %rt_idx, %rt_stride : index, offset -> offset
-  %rt_off = index.add %base_o, %rt_rel : offset
-  %vals = buffer.view %buf_vals[%rt_off] : buffer -> view<1048576x2x32x4xi8>
-  %vs_delta = index.constant 268435456 : offset
-  %vs_off = index.add %rt_off, %vs_delta : offset
-  %vals_s = buffer.view %buf_vals[%vs_off] : buffer -> view<1048576x8xf16>
+  %pg_zero = index.constant 0 : offset
   %l = kernel.workitem.id<x> : index
   %i0 = index.constant 0 : index
   %i1 = index.constant 1 : index
@@ -91392,46 +91404,68 @@ kernel.def export("dsa2_carry_value") @dsa2_carry_value() {
     %pr1 = vector.load %probs[%r, %block, 1, %tile, 0] : view<2x4x4x512x4xf32> -> vector<4xf32>
     %pr2 = vector.load %probs[%r, %block, 2, %tile, 0] : view<2x4x4x512x4xf32> -> vector<4xf32>
     %pr3 = vector.load %probs[%r, %block, 3, %tile, 0] : view<2x4x4x512x4xf32> -> vector<4xf32>
+    %pg_vq_d = index.constant 8704 : offset
+    %pg_vs_d = index.constant 16896 : offset
+    %pg_v0_o, %pg_v0_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t0, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_vq0_o = index.add %pg_v0_o, %pg_vq_d : offset
+    %pg_vs0_o = index.add %pg_v0_o, %pg_vs_d : offset
+    %pg_vals_0 = buffer.view %buf_vals[%pg_vq0_o] : buffer -> view<32x2x32x4xi8>
+    %pg_vals_s0 = buffer.view %buf_vals[%pg_vs0_o] : buffer -> view<32x8xf16>
     %dq_v0_c4 = index.constant 4 : index
     %dq_v0_c8 = index.constant 8 : index
     %dq_v0_sub = index.div %l, %dq_v0_c8 : index
     %dq_v0_blk = index.madd %col, %dq_v0_c4, %dq_v0_sub : index
-    %dq_v0_qi = vector.load %vals[%t0, %col, %l, 0] : view<1048576x2x32x4xi8> -> vector<4xi8>
+    %dq_v0_qi = vector.load %pg_vals_0[%pg_v0_s, %col, %l, 0] : view<32x2x32x4xi8> -> vector<4xi8>
     %dq_v0_qf = vector.sitofp %dq_v0_qi : vector<4xi8> to vector<4xf32>
-    %dq_v0_sh = view.load %vals_s[%t0, %dq_v0_blk] : view<1048576x8xf16> -> f16
+    %dq_v0_sh = view.load %pg_vals_s0[%pg_v0_s, %dq_v0_blk] : view<32x8xf16> -> f16
     %dq_v0_sf = scalar.extf %dq_v0_sh : f16 to f32
     %dq_v0_sv = vector.splat %dq_v0_sf : vector<4xf32>
     %v0 = vector.mulf %dq_v0_qf, %dq_v0_sv : vector<4xf32>
     %val0 = scf.select %ok0, %v0, %zeros : vector<4xf32>
+    %pg_v1_o, %pg_v1_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t1, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_vq1_o = index.add %pg_v1_o, %pg_vq_d : offset
+    %pg_vs1_o = index.add %pg_v1_o, %pg_vs_d : offset
+    %pg_vals_1 = buffer.view %buf_vals[%pg_vq1_o] : buffer -> view<32x2x32x4xi8>
+    %pg_vals_s1 = buffer.view %buf_vals[%pg_vs1_o] : buffer -> view<32x8xf16>
     %dq_v1_c4 = index.constant 4 : index
     %dq_v1_c8 = index.constant 8 : index
     %dq_v1_sub = index.div %l, %dq_v1_c8 : index
     %dq_v1_blk = index.madd %col, %dq_v1_c4, %dq_v1_sub : index
-    %dq_v1_qi = vector.load %vals[%t1, %col, %l, 0] : view<1048576x2x32x4xi8> -> vector<4xi8>
+    %dq_v1_qi = vector.load %pg_vals_1[%pg_v1_s, %col, %l, 0] : view<32x2x32x4xi8> -> vector<4xi8>
     %dq_v1_qf = vector.sitofp %dq_v1_qi : vector<4xi8> to vector<4xf32>
-    %dq_v1_sh = view.load %vals_s[%t1, %dq_v1_blk] : view<1048576x8xf16> -> f16
+    %dq_v1_sh = view.load %pg_vals_s1[%pg_v1_s, %dq_v1_blk] : view<32x8xf16> -> f16
     %dq_v1_sf = scalar.extf %dq_v1_sh : f16 to f32
     %dq_v1_sv = vector.splat %dq_v1_sf : vector<4xf32>
     %v1 = vector.mulf %dq_v1_qf, %dq_v1_sv : vector<4xf32>
     %val1 = scf.select %ok1, %v1, %zeros : vector<4xf32>
+    %pg_v2_o, %pg_v2_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t2, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_vq2_o = index.add %pg_v2_o, %pg_vq_d : offset
+    %pg_vs2_o = index.add %pg_v2_o, %pg_vs_d : offset
+    %pg_vals_2 = buffer.view %buf_vals[%pg_vq2_o] : buffer -> view<32x2x32x4xi8>
+    %pg_vals_s2 = buffer.view %buf_vals[%pg_vs2_o] : buffer -> view<32x8xf16>
     %dq_v2_c4 = index.constant 4 : index
     %dq_v2_c8 = index.constant 8 : index
     %dq_v2_sub = index.div %l, %dq_v2_c8 : index
     %dq_v2_blk = index.madd %col, %dq_v2_c4, %dq_v2_sub : index
-    %dq_v2_qi = vector.load %vals[%t2, %col, %l, 0] : view<1048576x2x32x4xi8> -> vector<4xi8>
+    %dq_v2_qi = vector.load %pg_vals_2[%pg_v2_s, %col, %l, 0] : view<32x2x32x4xi8> -> vector<4xi8>
     %dq_v2_qf = vector.sitofp %dq_v2_qi : vector<4xi8> to vector<4xf32>
-    %dq_v2_sh = view.load %vals_s[%t2, %dq_v2_blk] : view<1048576x8xf16> -> f16
+    %dq_v2_sh = view.load %pg_vals_s2[%pg_v2_s, %dq_v2_blk] : view<32x8xf16> -> f16
     %dq_v2_sf = scalar.extf %dq_v2_sh : f16 to f32
     %dq_v2_sv = vector.splat %dq_v2_sf : vector<4xf32>
     %v2 = vector.mulf %dq_v2_qf, %dq_v2_sv : vector<4xf32>
     %val2 = scf.select %ok2, %v2, %zeros : vector<4xf32>
+    %pg_v3_o, %pg_v3_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t3, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_vq3_o = index.add %pg_v3_o, %pg_vq_d : offset
+    %pg_vs3_o = index.add %pg_v3_o, %pg_vs_d : offset
+    %pg_vals_3 = buffer.view %buf_vals[%pg_vq3_o] : buffer -> view<32x2x32x4xi8>
+    %pg_vals_s3 = buffer.view %buf_vals[%pg_vs3_o] : buffer -> view<32x8xf16>
     %dq_v3_c4 = index.constant 4 : index
     %dq_v3_c8 = index.constant 8 : index
     %dq_v3_sub = index.div %l, %dq_v3_c8 : index
     %dq_v3_blk = index.madd %col, %dq_v3_c4, %dq_v3_sub : index
-    %dq_v3_qi = vector.load %vals[%t3, %col, %l, 0] : view<1048576x2x32x4xi8> -> vector<4xi8>
+    %dq_v3_qi = vector.load %pg_vals_3[%pg_v3_s, %col, %l, 0] : view<32x2x32x4xi8> -> vector<4xi8>
     %dq_v3_qf = vector.sitofp %dq_v3_qi : vector<4xi8> to vector<4xf32>
-    %dq_v3_sh = view.load %vals_s[%t3, %dq_v3_blk] : view<1048576x8xf16> -> f16
+    %dq_v3_sh = view.load %pg_vals_s3[%pg_v3_s, %dq_v3_blk] : view<32x8xf16> -> f16
     %dq_v3_sf = scalar.extf %dq_v3_sh : f16 to f32
     %dq_v3_sv = vector.splat %dq_v3_sf : vector<4xf32>
     %v3 = vector.mulf %dq_v3_qf, %dq_v3_sv : vector<4xf32>
@@ -91558,7 +91592,7 @@ kernel.def export("mtp_prep_4") @mtp_prep_4() {
     view.store %ev, %eo[%s, %col] : f32, view<4x3072xf32>
     %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
     %row = index.cast %rowb : i32 to index
-    %cstride = index.constant 713363712 : offset
+    %cstride = index.constant 331776 : offset
     %crel = index.scale %row, %cstride : index, offset -> offset
     %cv = buffer.view %carry[%crel] : buffer -> view<3072xf32>
     %hv = view.load %cv[%col] : view<3072xf32> -> f32
@@ -92023,8 +92057,8 @@ kernel.def export("mtp_short_head_4") @mtp_short_head_4() {
     scf.if %live {
       %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
       %rid = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
-      %ctx_off = index.constant 713043968 : offset
+      %cstride = index.constant 331776 : offset
+      %ctx_off = index.constant 12288 : offset
       %crel = index.scale %rid, %cstride : index, offset -> offset
       %co = index.add %ctx_off, %crel : offset
       %ctx = buffer.view %carry[%co] : buffer -> view<14336xi32>
@@ -92143,8 +92177,8 @@ kernel.def export("mtp_short_pick_4") @mtp_short_pick_4() {
       } else {
         %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
         %row_id = index.cast %rb : i32 to index
-        %cstride = index.constant 713363712 : offset
-        %coff = index.constant 713043968 : offset
+        %cstride = index.constant 331776 : offset
+        %coff = index.constant 12288 : offset
         %crel = index.scale %row_id, %cstride : index, offset -> offset
         %ctx_o = index.add %crel, %coff : offset
         %ctx = buffer.view %carry[%ctx_o] : buffer -> view<14336xi32>
@@ -92180,7 +92214,7 @@ kernel.def export("dsa4_carry_proj_knorm") @dsa4_carry_proj_knorm() {
   %threads = index.constant 32 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%groups, %rows, %unit) workgroup_size(%threads, %unit, %unit) : index
-} launch(%input: buffer, %gain: buffer, %bias: buffer, %cache_buf: buffer, %base_o: offset, %positions: buffer, %row_of_tok: buffer) {
+} launch(%row_origins: buffer, %input: buffer, %gain: buffer, %bias: buffer, %cache_buf: buffer, %positions: buffer, %row_of_tok: buffer) {
   %off = index.constant 0 : offset
   %group = kernel.workgroup.id<x> : index
   %tid = kernel.workitem.id<x> : index
@@ -92196,18 +92230,19 @@ kernel.def export("dsa4_carry_proj_knorm") @dsa4_carry_proj_knorm() {
   scf.if %live {
     %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
     %row = index.cast %rb : i32 to index
-    %rstride = index.constant 713363712 : offset
-    %rrel = index.scale %row, %rstride : index, offset -> offset
-    %dst_o = index.add %base_o, %rrel : offset
+    %idx = index.cast %p : i32 to index
+    %pos_idx = index.assume %idx [range(%idx, 0, 1048575)] : index
+    %pg_zero = index.constant 0 : offset
+    %pg_off, %slot = func.call @dsa_page_slot(%row_origins, %row, %pos_idx, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ikq_d = index.constant 17408 : offset
+    %pg_iks_d = index.constant 21504 : offset
+    %pg_ikq_o = index.add %pg_off, %pg_ikq_d : offset
+    %pg_iks_o = index.add %pg_off, %pg_iks_d : offset
     %x = buffer.view %input[%off] : buffer -> view<4x32x4xf32>
     %g = buffer.view %gain[%off] : buffer -> view<32x4xbf16>
     %b = buffer.view %bias[%off] : buffer -> view<32x4xbf16>
-    %y = buffer.view %cache_buf[%dst_o] : buffer -> view<1048576x32x4xi8>
-    %ys_delta = index.constant 134217728 : offset
-    %ys_off = index.add %dst_o, %ys_delta : offset
-    %ys = buffer.view %cache_buf[%ys_off] : buffer -> view<1048576x4xf16>
-    %idx = index.cast %p : i32 to index
-    %slot = index.assume %idx [range(%idx, 0, 1048575)] : index
+    %y = buffer.view %cache_buf[%pg_ikq_o] : buffer -> view<32x32x4xi8>
+    %ys = buffer.view %cache_buf[%pg_iks_o] : buffer -> view<32x4xf16>
     %seed = scalar.constant 0.0 : f32
     %size = scalar.constant 128.0 : f32
     %eps = scalar.constant 1.0e-6 : f32
@@ -92259,14 +92294,14 @@ kernel.def export("dsa4_carry_proj_knorm") @dsa4_carry_proj_knorm() {
     %q8k_cl1 = vector.minnumf %q8k_cl0, %q8k_hi : vector<4xf32>
     %q8k_rnd = vector.roundevenf %q8k_cl1 : vector<4xf32>
     %q8k_qi = vector.fptosi %q8k_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8k_qi, %y[%slot, %tid, 0] : vector<4xi8>, view<1048576x32x4xi8>
+    vector.store %q8k_qi, %y[%slot, %tid, 0] : vector<4xi8>, view<32x32x4xi8>
     %q8k_c8 = index.constant 8 : index
     %q8k_i0 = index.constant 0 : index
     %q8k_blk = index.div %tid, %q8k_c8 : index
     %q8k_sub = index.rem %tid, %q8k_c8 : index
     %q8k_is_b0 = index.cmp eq, %q8k_sub, %q8k_i0 : index
     scf.if %q8k_is_b0 {
-      view.store %q8k_sc_h, %ys[%slot, %q8k_blk] : f16, view<1048576x4xf16>
+      view.store %q8k_sc_h, %ys[%slot, %q8k_blk] : f16, view<32x4xf16>
     }
   }
   kernel.return
@@ -92278,7 +92313,7 @@ kernel.def export("dsa4_carry_append") @dsa4_carry_append() {
   %wg = index.constant 64 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %unit) workgroup_size(%wg, %unit, %unit) : index
-} launch(%buf_pos: buffer, %row_of_tok: buffer, %buf_k: buffer, %buf_v: buffer, %cache_buf: buffer, %k_off: offset, %v_off: offset) {
+} launch(%row_origins: buffer, %buf_pos: buffer, %row_of_tok: buffer, %buf_k: buffer, %buf_v: buffer, %cache_buf: buffer) {
   %o = index.constant 0 : offset
   %pos = buffer.view %buf_pos[%o] : buffer -> view<4xi32>
   %rows = buffer.view %row_of_tok[%o] : buffer -> view<4xi32>
@@ -92294,22 +92329,22 @@ kernel.def export("dsa4_carry_append") @dsa4_carry_append() {
   scf.if %live {
     %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
     %row = index.cast %rb : i32 to index
-    %rstride = index.constant 713363712 : offset
-    %rrel = index.scale %row, %rstride : index, offset -> offset
-    %ko = index.add %k_off, %rrel : offset
-    %vo = index.add %v_off, %rrel : offset
+    %raw = index.cast %p : i32 to index
+    %pos_idx = index.assume %raw [range(%raw, 0, 1048575)] : index
+    %pg_zero = index.constant 0 : offset
+    %pg_off, %t = func.call @dsa_page_slot(%row_origins, %row, %pos_idx, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ks_d = index.constant 8192 : offset
+    %pg_vq_d = index.constant 8704 : offset
+    %pg_vs_d = index.constant 16896 : offset
+    %pg_ks_o = index.add %pg_off, %pg_ks_d : offset
+    %pg_vq_o = index.add %pg_off, %pg_vq_d : offset
+    %pg_vs_o = index.add %pg_off, %pg_vs_d : offset
     %k = buffer.view %buf_k[%o] : buffer -> view<4x64x4xf32>
     %v = buffer.view %buf_v[%o] : buffer -> view<4x64x4xf32>
-    %keys = buffer.view %cache_buf[%ko] : buffer -> view<1048576x64x4xi8>
-    %ks_delta = index.constant 268435456 : offset
-    %ks_off = index.add %ko, %ks_delta : offset
-    %keys_s = buffer.view %cache_buf[%ks_off] : buffer -> view<1048576x8xf16>
-    %vals = buffer.view %cache_buf[%vo] : buffer -> view<1048576x64x4xi8>
-    %vs_delta = index.constant 268435456 : offset
-    %vs_off = index.add %vo, %vs_delta : offset
-    %vals_s = buffer.view %cache_buf[%vs_off] : buffer -> view<1048576x8xf16>
-    %raw = index.cast %p : i32 to index
-    %t = index.assume %raw [range(%raw, 0, 1048575)] : index
+    %keys = buffer.view %cache_buf[%pg_off] : buffer -> view<32x64x4xi8>
+    %keys_s = buffer.view %cache_buf[%pg_ks_o] : buffer -> view<32x8xf16>
+    %vals = buffer.view %cache_buf[%pg_vq_o] : buffer -> view<32x64x4xi8>
+    %vals_s = buffer.view %cache_buf[%pg_vs_o] : buffer -> view<32x8xf16>
     %key = vector.load %k[%r, %l, 0] : view<4x64x4xf32> -> vector<4xf32>
     %val = vector.load %v[%r, %l, 0] : view<4x64x4xf32> -> vector<4xf32>
     %q8ak_av = vector.absf %key : vector<4xf32>
@@ -92341,14 +92376,14 @@ kernel.def export("dsa4_carry_append") @dsa4_carry_append() {
     %q8ak_cl1 = vector.minnumf %q8ak_cl0, %q8ak_hi : vector<4xf32>
     %q8ak_rnd = vector.roundevenf %q8ak_cl1 : vector<4xf32>
     %q8ak_qi = vector.fptosi %q8ak_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+    vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
     %q8ak_c8 = index.constant 8 : index
     %q8ak_i0 = index.constant 0 : index
     %q8ak_blk = index.div %l, %q8ak_c8 : index
     %q8ak_sub = index.rem %l, %q8ak_c8 : index
     %q8ak_is_b0 = index.cmp eq, %q8ak_sub, %q8ak_i0 : index
     scf.if %q8ak_is_b0 {
-      view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<1048576x8xf16>
+      view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<32x8xf16>
     }
     %q8av_av = vector.absf %val : vector<4xf32>
     %q8av_z0 = scalar.constant 0.0 : f32
@@ -92379,14 +92414,14 @@ kernel.def export("dsa4_carry_append") @dsa4_carry_append() {
     %q8av_cl1 = vector.minnumf %q8av_cl0, %q8av_hi : vector<4xf32>
     %q8av_rnd = vector.roundevenf %q8av_cl1 : vector<4xf32>
     %q8av_qi = vector.fptosi %q8av_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+    vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
     %q8av_c8 = index.constant 8 : index
     %q8av_i0 = index.constant 0 : index
     %q8av_blk = index.div %l, %q8av_c8 : index
     %q8av_sub = index.rem %l, %q8av_c8 : index
     %q8av_is_b0 = index.cmp eq, %q8av_sub, %q8av_i0 : index
     scf.if %q8av_is_b0 {
-      view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<1048576x8xf16>
+      view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<32x8xf16>
     }
   }
   kernel.return
@@ -92399,7 +92434,7 @@ kernel.def export("dsa4_carry_score") @dsa4_carry_score() {
   %wave = index.constant 32 : index
   %c1 = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %gz) workgroup_size(%wave, %c1, %c1) : index
-} launch(%pos: buffer, %row_of_tok: buffer, %q: buffer, %weights: buffer, %cache_buf: buffer, %base_o: offset, %scores: buffer) {
+} launch(%row_origins: buffer, %pos: buffer, %row_of_tok: buffer, %q: buffer, %weights: buffer, %cache_buf: buffer, %scores: buffer) {
   %off = index.constant 0 : offset
   %blk_wg = kernel.workgroup.id<y> : index
   %tok = kernel.workgroup.id<z> : index
@@ -92438,15 +92473,8 @@ kernel.def export("dsa4_carry_score") @dsa4_carry_score() {
     scf.if %live {
       %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %rstride = index.constant 713363712 : offset
-      %rrel = index.scale %row_id, %rstride : index, offset -> offset
-      %ko = index.add %base_o, %rrel : offset
       %x = buffer.view %q[%off] : buffer -> view<4x4x128xf32>
       %w = buffer.view %weights[%off] : buffer -> view<4x4xf32>
-      %k = buffer.view %cache_buf[%ko] : buffer -> view<1048576x128xi8>
-      %ks_delta = index.constant 134217728 : offset
-      %ks_off = index.add %ko, %ks_delta : offset
-      %ks_idx = buffer.view %cache_buf[%ks_off] : buffer -> view<1048576x4xf16>
       %y = buffer.view %scores[%off] : buffer -> view<4x1048576xf32>
       %f0 = scalar.constant 0.0 : f32
       %c0 = index.constant 0 : index
@@ -92458,13 +92486,25 @@ kernel.def export("dsa4_carry_score") @dsa4_carry_score() {
       %s32 = index.cast %s : index to i32
       %valid = scalar.cmpi sge, %p0, %s32 : i32
       %safe = scf.select %valid, %s, %base : index
+      %pg_zero = index.constant 0 : offset
+      %pg_base_b = index.assume %base [range(%base, 0, 1048572)] : index
+      %pg_off, %pg_bslot = func.call @dsa_page_slot(%row_origins, %row_id, %pg_base_b, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+      %pg_sslot_r = index.add %pg_bslot, %row : index
+      %pg_sslot = index.assume %pg_sslot_r [range(%pg_sslot_r, 0, 31)] : index
+      %pg_slot = scf.select %valid, %pg_sslot, %pg_bslot : index
+      %pg_ikq_d = index.constant 17408 : offset
+      %pg_iks_d = index.constant 21504 : offset
+      %pg_ikq_o = index.add %pg_off, %pg_ikq_d : offset
+      %pg_iks_o = index.add %pg_off, %pg_iks_d : offset
+      %k = buffer.view %cache_buf[%pg_ikq_o] : buffer -> view<32x128xi8>
+      %ks_idx = buffer.view %cache_buf[%pg_iks_o] : buffer -> view<32x4xf16>
       %part = index.rem %lane, %c8 : index
       %d = index.mul %part, %c16 : index
-      %key_qi = vector.load %k[%safe, %d] : view<1048576x128xi8> -> vector<16xi8>
+      %key_qi = vector.load %k[%pg_slot, %d] : view<32x128xi8> -> vector<16xi8>
       %key_qf = vector.sitofp %key_qi : vector<16xi8> to vector<16xf32>
       %key_c32 = index.constant 32 : index
       %key_blk = index.div %d, %key_c32 : index
-      %key_sh = view.load %ks_idx[%safe, %key_blk] : view<1048576x4xf16> -> f16
+      %key_sh = view.load %ks_idx[%pg_slot, %key_blk] : view<32x4xf16> -> f16
       %key_sf = scalar.extf %key_sh : f16 to f32
       %key_sv = vector.splat %key_sf : vector<16xf32>
       %key = vector.mulf %key_qf, %key_sv : vector<16xf32>
@@ -92538,7 +92578,7 @@ kernel.def export("dsa4_carry_scores") @dsa4_carry_scores() {
   %wg = index.constant 32 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %unit) workgroup_size(%wg, %unit, %unit) : index
-} launch(%buf_pos: buffer, %buf_q: buffer, %buf_keys: buffer, %buf_indices: buffer, %buf_scores: buffer, %row_of_tok: buffer, %base_o: offset) {
+} launch(%row_origins: buffer, %buf_pos: buffer, %buf_q: buffer, %buf_keys: buffer, %buf_indices: buffer, %buf_scores: buffer, %row_of_tok: buffer) {
   %o = index.constant 0 : offset
   %pos = buffer.view %buf_pos[%o] : buffer -> view<4xi32>
   %q = buffer.view %buf_q[%o] : buffer -> view<4x4x4x32x8xf32>
@@ -92553,13 +92593,7 @@ kernel.def export("dsa4_carry_scores") @dsa4_carry_scores() {
   %rt_safe = scf.select %rt_ok, %rt_raw, %rt_z : i32
   %rt_b = scalar.assume %rt_safe [range(%rt_safe, 0, 3)] : i32
   %rt_idx = index.cast %rt_b : i32 to index
-  %rt_stride = index.constant 713363712 : offset
-  %rt_rel = index.scale %rt_idx, %rt_stride : index, offset -> offset
-  %rt_off = index.add %base_o, %rt_rel : offset
-  %keys = buffer.view %buf_keys[%rt_off] : buffer -> view<1048576x32x8xi8>
-  %ks_delta = index.constant 268435456 : offset
-  %ks_off = index.add %rt_off, %ks_delta : offset
-  %keys_s = buffer.view %buf_keys[%ks_off] : buffer -> view<1048576x8xf16>
+  %pg_zero = index.constant 0 : offset
   %l = kernel.workitem.id<x> : index
   %i0 = index.constant 0 : index
   %i1 = index.constant 1 : index
@@ -92599,35 +92633,52 @@ kernel.def export("dsa4_carry_scores") @dsa4_carry_scores() {
   %q1 = vector.load %q[%r, %block, 1, %l, 0] : view<4x4x4x32x8xf32> -> vector<8xf32>
   %q2 = vector.load %q[%r, %block, 2, %l, 0] : view<4x4x4x32x8xf32> -> vector<8xf32>
   %q3 = vector.load %q[%r, %block, 3, %l, 0] : view<4x4x4x32x8xf32> -> vector<8xf32>
+  %pg_ks_d = index.constant 8192 : offset
+  %pg_k0_o, %pg_k0_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t0, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+  %pg_ks0_o = index.add %pg_k0_o, %pg_ks_d : offset
+  %pg_keys_0 = buffer.view %buf_keys[%pg_k0_o] : buffer -> view<32x32x8xi8>
+  %pg_keys_s0 = buffer.view %buf_keys[%pg_ks0_o] : buffer -> view<32x8xf16>
   %dq_k0_c4 = index.constant 4 : index
   %dq_k0_blk = index.div %l, %dq_k0_c4 : index
-  %dq_k0_qi = vector.load %keys[%t0, %l, 0] : view<1048576x32x8xi8> -> vector<8xi8>
+  %dq_k0_qi = vector.load %pg_keys_0[%pg_k0_s, %l, 0] : view<32x32x8xi8> -> vector<8xi8>
   %dq_k0_qf = vector.sitofp %dq_k0_qi : vector<8xi8> to vector<8xf32>
-  %dq_k0_sh = view.load %keys_s[%t0, %dq_k0_blk] : view<1048576x8xf16> -> f16
+  %dq_k0_sh = view.load %pg_keys_s0[%pg_k0_s, %dq_k0_blk] : view<32x8xf16> -> f16
   %dq_k0_sf = scalar.extf %dq_k0_sh : f16 to f32
   %dq_k0_sv = vector.splat %dq_k0_sf : vector<8xf32>
   %k0 = vector.mulf %dq_k0_qf, %dq_k0_sv : vector<8xf32>
+  %pg_k1_o, %pg_k1_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t1, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+  %pg_ks1_o = index.add %pg_k1_o, %pg_ks_d : offset
+  %pg_keys_1 = buffer.view %buf_keys[%pg_k1_o] : buffer -> view<32x32x8xi8>
+  %pg_keys_s1 = buffer.view %buf_keys[%pg_ks1_o] : buffer -> view<32x8xf16>
   %dq_k1_c4 = index.constant 4 : index
   %dq_k1_blk = index.div %l, %dq_k1_c4 : index
-  %dq_k1_qi = vector.load %keys[%t1, %l, 0] : view<1048576x32x8xi8> -> vector<8xi8>
+  %dq_k1_qi = vector.load %pg_keys_1[%pg_k1_s, %l, 0] : view<32x32x8xi8> -> vector<8xi8>
   %dq_k1_qf = vector.sitofp %dq_k1_qi : vector<8xi8> to vector<8xf32>
-  %dq_k1_sh = view.load %keys_s[%t1, %dq_k1_blk] : view<1048576x8xf16> -> f16
+  %dq_k1_sh = view.load %pg_keys_s1[%pg_k1_s, %dq_k1_blk] : view<32x8xf16> -> f16
   %dq_k1_sf = scalar.extf %dq_k1_sh : f16 to f32
   %dq_k1_sv = vector.splat %dq_k1_sf : vector<8xf32>
   %k1 = vector.mulf %dq_k1_qf, %dq_k1_sv : vector<8xf32>
+  %pg_k2_o, %pg_k2_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t2, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+  %pg_ks2_o = index.add %pg_k2_o, %pg_ks_d : offset
+  %pg_keys_2 = buffer.view %buf_keys[%pg_k2_o] : buffer -> view<32x32x8xi8>
+  %pg_keys_s2 = buffer.view %buf_keys[%pg_ks2_o] : buffer -> view<32x8xf16>
   %dq_k2_c4 = index.constant 4 : index
   %dq_k2_blk = index.div %l, %dq_k2_c4 : index
-  %dq_k2_qi = vector.load %keys[%t2, %l, 0] : view<1048576x32x8xi8> -> vector<8xi8>
+  %dq_k2_qi = vector.load %pg_keys_2[%pg_k2_s, %l, 0] : view<32x32x8xi8> -> vector<8xi8>
   %dq_k2_qf = vector.sitofp %dq_k2_qi : vector<8xi8> to vector<8xf32>
-  %dq_k2_sh = view.load %keys_s[%t2, %dq_k2_blk] : view<1048576x8xf16> -> f16
+  %dq_k2_sh = view.load %pg_keys_s2[%pg_k2_s, %dq_k2_blk] : view<32x8xf16> -> f16
   %dq_k2_sf = scalar.extf %dq_k2_sh : f16 to f32
   %dq_k2_sv = vector.splat %dq_k2_sf : vector<8xf32>
   %k2 = vector.mulf %dq_k2_qf, %dq_k2_sv : vector<8xf32>
+  %pg_k3_o, %pg_k3_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t3, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+  %pg_ks3_o = index.add %pg_k3_o, %pg_ks_d : offset
+  %pg_keys_3 = buffer.view %buf_keys[%pg_k3_o] : buffer -> view<32x32x8xi8>
+  %pg_keys_s3 = buffer.view %buf_keys[%pg_ks3_o] : buffer -> view<32x8xf16>
   %dq_k3_c4 = index.constant 4 : index
   %dq_k3_blk = index.div %l, %dq_k3_c4 : index
-  %dq_k3_qi = vector.load %keys[%t3, %l, 0] : view<1048576x32x8xi8> -> vector<8xi8>
+  %dq_k3_qi = vector.load %pg_keys_3[%pg_k3_s, %l, 0] : view<32x32x8xi8> -> vector<8xi8>
   %dq_k3_qf = vector.sitofp %dq_k3_qi : vector<8xi8> to vector<8xf32>
-  %dq_k3_sh = view.load %keys_s[%t3, %dq_k3_blk] : view<1048576x8xf16> -> f16
+  %dq_k3_sh = view.load %pg_keys_s3[%pg_k3_s, %dq_k3_blk] : view<32x8xf16> -> f16
   %dq_k3_sf = scalar.extf %dq_k3_sh : f16 to f32
   %dq_k3_sv = vector.splat %dq_k3_sf : vector<8xf32>
   %k3 = vector.mulf %dq_k3_qf, %dq_k3_sv : vector<8xf32>
@@ -92714,7 +92765,7 @@ kernel.def export("dsa4_carry_value") @dsa4_carry_value() {
   %wg = index.constant 32 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %unit) workgroup_size(%wg, %unit, %unit) : index
-} launch(%buf_pos: buffer, %buf_probs: buffer, %buf_vals: buffer, %buf_indices: buffer, %buf_out: buffer, %row_of_tok: buffer, %base_o: offset) {
+} launch(%row_origins: buffer, %buf_pos: buffer, %buf_probs: buffer, %buf_vals: buffer, %buf_indices: buffer, %buf_out: buffer, %row_of_tok: buffer) {
   %o = index.constant 0 : offset
   %pos = buffer.view %buf_pos[%o] : buffer -> view<4xi32>
   %probs = buffer.view %buf_probs[%o] : buffer -> view<4x4x4x512x4xf32>
@@ -92729,13 +92780,7 @@ kernel.def export("dsa4_carry_value") @dsa4_carry_value() {
   %rt_safe = scf.select %rt_ok, %rt_raw, %rt_z : i32
   %rt_b = scalar.assume %rt_safe [range(%rt_safe, 0, 3)] : i32
   %rt_idx = index.cast %rt_b : i32 to index
-  %rt_stride = index.constant 713363712 : offset
-  %rt_rel = index.scale %rt_idx, %rt_stride : index, offset -> offset
-  %rt_off = index.add %base_o, %rt_rel : offset
-  %vals = buffer.view %buf_vals[%rt_off] : buffer -> view<1048576x2x32x4xi8>
-  %vs_delta = index.constant 268435456 : offset
-  %vs_off = index.add %rt_off, %vs_delta : offset
-  %vals_s = buffer.view %buf_vals[%vs_off] : buffer -> view<1048576x8xf16>
+  %pg_zero = index.constant 0 : offset
   %l = kernel.workitem.id<x> : index
   %i0 = index.constant 0 : index
   %i1 = index.constant 1 : index
@@ -92780,46 +92825,68 @@ kernel.def export("dsa4_carry_value") @dsa4_carry_value() {
     %pr1 = vector.load %probs[%r, %block, 1, %tile, 0] : view<4x4x4x512x4xf32> -> vector<4xf32>
     %pr2 = vector.load %probs[%r, %block, 2, %tile, 0] : view<4x4x4x512x4xf32> -> vector<4xf32>
     %pr3 = vector.load %probs[%r, %block, 3, %tile, 0] : view<4x4x4x512x4xf32> -> vector<4xf32>
+    %pg_vq_d = index.constant 8704 : offset
+    %pg_vs_d = index.constant 16896 : offset
+    %pg_v0_o, %pg_v0_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t0, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_vq0_o = index.add %pg_v0_o, %pg_vq_d : offset
+    %pg_vs0_o = index.add %pg_v0_o, %pg_vs_d : offset
+    %pg_vals_0 = buffer.view %buf_vals[%pg_vq0_o] : buffer -> view<32x2x32x4xi8>
+    %pg_vals_s0 = buffer.view %buf_vals[%pg_vs0_o] : buffer -> view<32x8xf16>
     %dq_v0_c4 = index.constant 4 : index
     %dq_v0_c8 = index.constant 8 : index
     %dq_v0_sub = index.div %l, %dq_v0_c8 : index
     %dq_v0_blk = index.madd %col, %dq_v0_c4, %dq_v0_sub : index
-    %dq_v0_qi = vector.load %vals[%t0, %col, %l, 0] : view<1048576x2x32x4xi8> -> vector<4xi8>
+    %dq_v0_qi = vector.load %pg_vals_0[%pg_v0_s, %col, %l, 0] : view<32x2x32x4xi8> -> vector<4xi8>
     %dq_v0_qf = vector.sitofp %dq_v0_qi : vector<4xi8> to vector<4xf32>
-    %dq_v0_sh = view.load %vals_s[%t0, %dq_v0_blk] : view<1048576x8xf16> -> f16
+    %dq_v0_sh = view.load %pg_vals_s0[%pg_v0_s, %dq_v0_blk] : view<32x8xf16> -> f16
     %dq_v0_sf = scalar.extf %dq_v0_sh : f16 to f32
     %dq_v0_sv = vector.splat %dq_v0_sf : vector<4xf32>
     %v0 = vector.mulf %dq_v0_qf, %dq_v0_sv : vector<4xf32>
     %val0 = scf.select %ok0, %v0, %zeros : vector<4xf32>
+    %pg_v1_o, %pg_v1_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t1, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_vq1_o = index.add %pg_v1_o, %pg_vq_d : offset
+    %pg_vs1_o = index.add %pg_v1_o, %pg_vs_d : offset
+    %pg_vals_1 = buffer.view %buf_vals[%pg_vq1_o] : buffer -> view<32x2x32x4xi8>
+    %pg_vals_s1 = buffer.view %buf_vals[%pg_vs1_o] : buffer -> view<32x8xf16>
     %dq_v1_c4 = index.constant 4 : index
     %dq_v1_c8 = index.constant 8 : index
     %dq_v1_sub = index.div %l, %dq_v1_c8 : index
     %dq_v1_blk = index.madd %col, %dq_v1_c4, %dq_v1_sub : index
-    %dq_v1_qi = vector.load %vals[%t1, %col, %l, 0] : view<1048576x2x32x4xi8> -> vector<4xi8>
+    %dq_v1_qi = vector.load %pg_vals_1[%pg_v1_s, %col, %l, 0] : view<32x2x32x4xi8> -> vector<4xi8>
     %dq_v1_qf = vector.sitofp %dq_v1_qi : vector<4xi8> to vector<4xf32>
-    %dq_v1_sh = view.load %vals_s[%t1, %dq_v1_blk] : view<1048576x8xf16> -> f16
+    %dq_v1_sh = view.load %pg_vals_s1[%pg_v1_s, %dq_v1_blk] : view<32x8xf16> -> f16
     %dq_v1_sf = scalar.extf %dq_v1_sh : f16 to f32
     %dq_v1_sv = vector.splat %dq_v1_sf : vector<4xf32>
     %v1 = vector.mulf %dq_v1_qf, %dq_v1_sv : vector<4xf32>
     %val1 = scf.select %ok1, %v1, %zeros : vector<4xf32>
+    %pg_v2_o, %pg_v2_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t2, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_vq2_o = index.add %pg_v2_o, %pg_vq_d : offset
+    %pg_vs2_o = index.add %pg_v2_o, %pg_vs_d : offset
+    %pg_vals_2 = buffer.view %buf_vals[%pg_vq2_o] : buffer -> view<32x2x32x4xi8>
+    %pg_vals_s2 = buffer.view %buf_vals[%pg_vs2_o] : buffer -> view<32x8xf16>
     %dq_v2_c4 = index.constant 4 : index
     %dq_v2_c8 = index.constant 8 : index
     %dq_v2_sub = index.div %l, %dq_v2_c8 : index
     %dq_v2_blk = index.madd %col, %dq_v2_c4, %dq_v2_sub : index
-    %dq_v2_qi = vector.load %vals[%t2, %col, %l, 0] : view<1048576x2x32x4xi8> -> vector<4xi8>
+    %dq_v2_qi = vector.load %pg_vals_2[%pg_v2_s, %col, %l, 0] : view<32x2x32x4xi8> -> vector<4xi8>
     %dq_v2_qf = vector.sitofp %dq_v2_qi : vector<4xi8> to vector<4xf32>
-    %dq_v2_sh = view.load %vals_s[%t2, %dq_v2_blk] : view<1048576x8xf16> -> f16
+    %dq_v2_sh = view.load %pg_vals_s2[%pg_v2_s, %dq_v2_blk] : view<32x8xf16> -> f16
     %dq_v2_sf = scalar.extf %dq_v2_sh : f16 to f32
     %dq_v2_sv = vector.splat %dq_v2_sf : vector<4xf32>
     %v2 = vector.mulf %dq_v2_qf, %dq_v2_sv : vector<4xf32>
     %val2 = scf.select %ok2, %v2, %zeros : vector<4xf32>
+    %pg_v3_o, %pg_v3_s = func.call @dsa_page_slot(%row_origins, %rt_idx, %t3, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_vq3_o = index.add %pg_v3_o, %pg_vq_d : offset
+    %pg_vs3_o = index.add %pg_v3_o, %pg_vs_d : offset
+    %pg_vals_3 = buffer.view %buf_vals[%pg_vq3_o] : buffer -> view<32x2x32x4xi8>
+    %pg_vals_s3 = buffer.view %buf_vals[%pg_vs3_o] : buffer -> view<32x8xf16>
     %dq_v3_c4 = index.constant 4 : index
     %dq_v3_c8 = index.constant 8 : index
     %dq_v3_sub = index.div %l, %dq_v3_c8 : index
     %dq_v3_blk = index.madd %col, %dq_v3_c4, %dq_v3_sub : index
-    %dq_v3_qi = vector.load %vals[%t3, %col, %l, 0] : view<1048576x2x32x4xi8> -> vector<4xi8>
+    %dq_v3_qi = vector.load %pg_vals_3[%pg_v3_s, %col, %l, 0] : view<32x2x32x4xi8> -> vector<4xi8>
     %dq_v3_qf = vector.sitofp %dq_v3_qi : vector<4xi8> to vector<4xf32>
-    %dq_v3_sh = view.load %vals_s[%t3, %dq_v3_blk] : view<1048576x8xf16> -> f16
+    %dq_v3_sh = view.load %pg_vals_s3[%pg_v3_s, %dq_v3_blk] : view<32x8xf16> -> f16
     %dq_v3_sf = scalar.extf %dq_v3_sh : f16 to f32
     %dq_v3_sv = vector.splat %dq_v3_sf : vector<4xf32>
     %v3 = vector.mulf %dq_v3_qf, %dq_v3_sv : vector<4xf32>
@@ -92933,7 +93000,7 @@ kernel.def export("warm_pair_m_2") @warm_pair_m_2() {
     %pv = scf.if %is_first -> (vector<4xf32>) {
       %rb = scalar.assume %frow [range(%frow, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
+      %cstride = index.constant 331776 : offset
       %crel = index.scale %row_id, %cstride : index, offset -> offset
       %cv = buffer.view %carry[%crel] : buffer -> view<3x256x4xf32>
       %ov = vector.load %cv[%r, %l, 0] : view<3x256x4xf32> -> vector<4xf32>
@@ -92994,7 +93061,7 @@ kernel.def export("warm_save_m_2") @warm_save_m_2() {
     scf.if %valid {
       %rb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
+      %cstride = index.constant 331776 : offset
       %crel = index.scale %row_id, %cstride : index, offset -> offset
       %tgt = buffer.view %target[%o] : buffer -> view<2x3x256x4xf32>
       %cv = buffer.view %carry[%crel] : buffer -> view<3x256x4xf32>
@@ -93059,7 +93126,7 @@ kernel.def export("warm_pair_m_4") @warm_pair_m_4() {
     %pv = scf.if %is_first -> (vector<4xf32>) {
       %rb = scalar.assume %frow [range(%frow, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
+      %cstride = index.constant 331776 : offset
       %crel = index.scale %row_id, %cstride : index, offset -> offset
       %cv = buffer.view %carry[%crel] : buffer -> view<3x256x4xf32>
       %ov = vector.load %cv[%r, %l, 0] : view<3x256x4xf32> -> vector<4xf32>
@@ -93120,7 +93187,7 @@ kernel.def export("warm_save_m_4") @warm_save_m_4() {
     scf.if %valid {
       %rb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
+      %cstride = index.constant 331776 : offset
       %crel = index.scale %row_id, %cstride : index, offset -> offset
       %tgt = buffer.view %target[%o] : buffer -> view<4x3x256x4xf32>
       %cv = buffer.view %carry[%crel] : buffer -> view<3x256x4xf32>
@@ -93185,7 +93252,7 @@ kernel.def export("warm_pair_m_8") @warm_pair_m_8() {
     %pv = scf.if %is_first -> (vector<4xf32>) {
       %rb = scalar.assume %frow [range(%frow, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
+      %cstride = index.constant 331776 : offset
       %crel = index.scale %row_id, %cstride : index, offset -> offset
       %cv = buffer.view %carry[%crel] : buffer -> view<3x256x4xf32>
       %ov = vector.load %cv[%r, %l, 0] : view<3x256x4xf32> -> vector<4xf32>
@@ -93246,7 +93313,7 @@ kernel.def export("warm_save_m_8") @warm_save_m_8() {
     scf.if %valid {
       %rb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
+      %cstride = index.constant 331776 : offset
       %crel = index.scale %row_id, %cstride : index, offset -> offset
       %tgt = buffer.view %target[%o] : buffer -> view<8x3x256x4xf32>
       %cv = buffer.view %carry[%crel] : buffer -> view<3x256x4xf32>
@@ -93311,7 +93378,7 @@ kernel.def export("warm_pair_m_16") @warm_pair_m_16() {
     %pv = scf.if %is_first -> (vector<4xf32>) {
       %rb = scalar.assume %frow [range(%frow, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
+      %cstride = index.constant 331776 : offset
       %crel = index.scale %row_id, %cstride : index, offset -> offset
       %cv = buffer.view %carry[%crel] : buffer -> view<3x256x4xf32>
       %ov = vector.load %cv[%r, %l, 0] : view<3x256x4xf32> -> vector<4xf32>
@@ -93372,7 +93439,7 @@ kernel.def export("warm_save_m_16") @warm_save_m_16() {
     scf.if %valid {
       %rb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
+      %cstride = index.constant 331776 : offset
       %crel = index.scale %row_id, %cstride : index, offset -> offset
       %tgt = buffer.view %target[%o] : buffer -> view<16x3x256x4xf32>
       %cv = buffer.view %carry[%crel] : buffer -> view<3x256x4xf32>
@@ -93437,7 +93504,7 @@ kernel.def export("warm_pair_m_64") @warm_pair_m_64() {
     %pv = scf.if %is_first -> (vector<4xf32>) {
       %rb = scalar.assume %frow [range(%frow, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
+      %cstride = index.constant 331776 : offset
       %crel = index.scale %row_id, %cstride : index, offset -> offset
       %cv = buffer.view %carry[%crel] : buffer -> view<3x256x4xf32>
       %ov = vector.load %cv[%r, %l, 0] : view<3x256x4xf32> -> vector<4xf32>
@@ -93498,7 +93565,7 @@ kernel.def export("warm_save_m_64") @warm_save_m_64() {
     scf.if %valid {
       %rb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
+      %cstride = index.constant 331776 : offset
       %crel = index.scale %row_id, %cstride : index, offset -> offset
       %tgt = buffer.view %target[%o] : buffer -> view<64x3x256x4xf32>
       %cv = buffer.view %carry[%crel] : buffer -> view<3x256x4xf32>
@@ -93563,7 +93630,7 @@ kernel.def export("warm_pair_m_4096") @warm_pair_m_4096() {
     %pv = scf.if %is_first -> (vector<4xf32>) {
       %rb = scalar.assume %frow [range(%frow, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
+      %cstride = index.constant 331776 : offset
       %crel = index.scale %row_id, %cstride : index, offset -> offset
       %cv = buffer.view %carry[%crel] : buffer -> view<3x256x4xf32>
       %ov = vector.load %cv[%r, %l, 0] : view<3x256x4xf32> -> vector<4xf32>
@@ -93624,7 +93691,7 @@ kernel.def export("warm_save_m_4096") @warm_save_m_4096() {
     scf.if %valid {
       %rb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
+      %cstride = index.constant 331776 : offset
       %crel = index.scale %row_id, %cstride : index, offset -> offset
       %tgt = buffer.view %target[%o] : buffer -> view<4096x3x256x4xf32>
       %cv = buffer.view %carry[%crel] : buffer -> view<3x256x4xf32>
@@ -93741,7 +93808,7 @@ kernel.def export("dsa16_carry_proj_knorm") @dsa16_carry_proj_knorm() {
   %threads = index.constant 32 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%groups, %rows, %unit) workgroup_size(%threads, %unit, %unit) : index
-} launch(%input: buffer, %gain: buffer, %bias: buffer, %cache_buf: buffer, %base_o: offset, %positions: buffer, %row_of_tok: buffer) {
+} launch(%row_origins: buffer, %input: buffer, %gain: buffer, %bias: buffer, %cache_buf: buffer, %positions: buffer, %row_of_tok: buffer) {
   %off = index.constant 0 : offset
   %group = kernel.workgroup.id<x> : index
   %tid = kernel.workitem.id<x> : index
@@ -93757,18 +93824,19 @@ kernel.def export("dsa16_carry_proj_knorm") @dsa16_carry_proj_knorm() {
   scf.if %live {
     %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
     %row = index.cast %rb : i32 to index
-    %rstride = index.constant 713363712 : offset
-    %rrel = index.scale %row, %rstride : index, offset -> offset
-    %dst_o = index.add %base_o, %rrel : offset
+    %idx = index.cast %p : i32 to index
+    %pos_idx = index.assume %idx [range(%idx, 0, 1048575)] : index
+    %pg_zero = index.constant 0 : offset
+    %pg_off, %slot = func.call @dsa_page_slot(%row_origins, %row, %pos_idx, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ikq_d = index.constant 17408 : offset
+    %pg_iks_d = index.constant 21504 : offset
+    %pg_ikq_o = index.add %pg_off, %pg_ikq_d : offset
+    %pg_iks_o = index.add %pg_off, %pg_iks_d : offset
     %x = buffer.view %input[%off] : buffer -> view<16x32x4xf32>
     %g = buffer.view %gain[%off] : buffer -> view<32x4xbf16>
     %b = buffer.view %bias[%off] : buffer -> view<32x4xbf16>
-    %y = buffer.view %cache_buf[%dst_o] : buffer -> view<1048576x32x4xi8>
-    %ys_delta = index.constant 134217728 : offset
-    %ys_off = index.add %dst_o, %ys_delta : offset
-    %ys = buffer.view %cache_buf[%ys_off] : buffer -> view<1048576x4xf16>
-    %idx = index.cast %p : i32 to index
-    %slot = index.assume %idx [range(%idx, 0, 1048575)] : index
+    %y = buffer.view %cache_buf[%pg_ikq_o] : buffer -> view<32x32x4xi8>
+    %ys = buffer.view %cache_buf[%pg_iks_o] : buffer -> view<32x4xf16>
     %seed = scalar.constant 0.0 : f32
     %size = scalar.constant 128.0 : f32
     %eps = scalar.constant 1.0e-6 : f32
@@ -93820,14 +93888,14 @@ kernel.def export("dsa16_carry_proj_knorm") @dsa16_carry_proj_knorm() {
     %q8k_cl1 = vector.minnumf %q8k_cl0, %q8k_hi : vector<4xf32>
     %q8k_rnd = vector.roundevenf %q8k_cl1 : vector<4xf32>
     %q8k_qi = vector.fptosi %q8k_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8k_qi, %y[%slot, %tid, 0] : vector<4xi8>, view<1048576x32x4xi8>
+    vector.store %q8k_qi, %y[%slot, %tid, 0] : vector<4xi8>, view<32x32x4xi8>
     %q8k_c8 = index.constant 8 : index
     %q8k_i0 = index.constant 0 : index
     %q8k_blk = index.div %tid, %q8k_c8 : index
     %q8k_sub = index.rem %tid, %q8k_c8 : index
     %q8k_is_b0 = index.cmp eq, %q8k_sub, %q8k_i0 : index
     scf.if %q8k_is_b0 {
-      view.store %q8k_sc_h, %ys[%slot, %q8k_blk] : f16, view<1048576x4xf16>
+      view.store %q8k_sc_h, %ys[%slot, %q8k_blk] : f16, view<32x4xf16>
     }
   }
   kernel.return
@@ -93839,7 +93907,7 @@ kernel.def export("dsa16_carry_append") @dsa16_carry_append() {
   %wg = index.constant 64 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %unit) workgroup_size(%wg, %unit, %unit) : index
-} launch(%buf_pos: buffer, %row_of_tok: buffer, %buf_k: buffer, %buf_v: buffer, %cache_buf: buffer, %k_off: offset, %v_off: offset) {
+} launch(%row_origins: buffer, %buf_pos: buffer, %row_of_tok: buffer, %buf_k: buffer, %buf_v: buffer, %cache_buf: buffer) {
   %o = index.constant 0 : offset
   %pos = buffer.view %buf_pos[%o] : buffer -> view<16xi32>
   %rows = buffer.view %row_of_tok[%o] : buffer -> view<16xi32>
@@ -93855,22 +93923,22 @@ kernel.def export("dsa16_carry_append") @dsa16_carry_append() {
   scf.if %live {
     %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
     %row = index.cast %rb : i32 to index
-    %rstride = index.constant 713363712 : offset
-    %rrel = index.scale %row, %rstride : index, offset -> offset
-    %ko = index.add %k_off, %rrel : offset
-    %vo = index.add %v_off, %rrel : offset
+    %raw = index.cast %p : i32 to index
+    %pos_idx = index.assume %raw [range(%raw, 0, 1048575)] : index
+    %pg_zero = index.constant 0 : offset
+    %pg_off, %t = func.call @dsa_page_slot(%row_origins, %row, %pos_idx, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ks_d = index.constant 8192 : offset
+    %pg_vq_d = index.constant 8704 : offset
+    %pg_vs_d = index.constant 16896 : offset
+    %pg_ks_o = index.add %pg_off, %pg_ks_d : offset
+    %pg_vq_o = index.add %pg_off, %pg_vq_d : offset
+    %pg_vs_o = index.add %pg_off, %pg_vs_d : offset
     %k = buffer.view %buf_k[%o] : buffer -> view<16x64x4xf32>
     %v = buffer.view %buf_v[%o] : buffer -> view<16x64x4xf32>
-    %keys = buffer.view %cache_buf[%ko] : buffer -> view<1048576x64x4xi8>
-    %ks_delta = index.constant 268435456 : offset
-    %ks_off = index.add %ko, %ks_delta : offset
-    %keys_s = buffer.view %cache_buf[%ks_off] : buffer -> view<1048576x8xf16>
-    %vals = buffer.view %cache_buf[%vo] : buffer -> view<1048576x64x4xi8>
-    %vs_delta = index.constant 268435456 : offset
-    %vs_off = index.add %vo, %vs_delta : offset
-    %vals_s = buffer.view %cache_buf[%vs_off] : buffer -> view<1048576x8xf16>
-    %raw = index.cast %p : i32 to index
-    %t = index.assume %raw [range(%raw, 0, 1048575)] : index
+    %keys = buffer.view %cache_buf[%pg_off] : buffer -> view<32x64x4xi8>
+    %keys_s = buffer.view %cache_buf[%pg_ks_o] : buffer -> view<32x8xf16>
+    %vals = buffer.view %cache_buf[%pg_vq_o] : buffer -> view<32x64x4xi8>
+    %vals_s = buffer.view %cache_buf[%pg_vs_o] : buffer -> view<32x8xf16>
     %key = vector.load %k[%r, %l, 0] : view<16x64x4xf32> -> vector<4xf32>
     %val = vector.load %v[%r, %l, 0] : view<16x64x4xf32> -> vector<4xf32>
     %q8ak_av = vector.absf %key : vector<4xf32>
@@ -93902,14 +93970,14 @@ kernel.def export("dsa16_carry_append") @dsa16_carry_append() {
     %q8ak_cl1 = vector.minnumf %q8ak_cl0, %q8ak_hi : vector<4xf32>
     %q8ak_rnd = vector.roundevenf %q8ak_cl1 : vector<4xf32>
     %q8ak_qi = vector.fptosi %q8ak_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+    vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
     %q8ak_c8 = index.constant 8 : index
     %q8ak_i0 = index.constant 0 : index
     %q8ak_blk = index.div %l, %q8ak_c8 : index
     %q8ak_sub = index.rem %l, %q8ak_c8 : index
     %q8ak_is_b0 = index.cmp eq, %q8ak_sub, %q8ak_i0 : index
     scf.if %q8ak_is_b0 {
-      view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<1048576x8xf16>
+      view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<32x8xf16>
     }
     %q8av_av = vector.absf %val : vector<4xf32>
     %q8av_z0 = scalar.constant 0.0 : f32
@@ -93940,14 +94008,14 @@ kernel.def export("dsa16_carry_append") @dsa16_carry_append() {
     %q8av_cl1 = vector.minnumf %q8av_cl0, %q8av_hi : vector<4xf32>
     %q8av_rnd = vector.roundevenf %q8av_cl1 : vector<4xf32>
     %q8av_qi = vector.fptosi %q8av_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+    vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
     %q8av_c8 = index.constant 8 : index
     %q8av_i0 = index.constant 0 : index
     %q8av_blk = index.div %l, %q8av_c8 : index
     %q8av_sub = index.rem %l, %q8av_c8 : index
     %q8av_is_b0 = index.cmp eq, %q8av_sub, %q8av_i0 : index
     scf.if %q8av_is_b0 {
-      view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<1048576x8xf16>
+      view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<32x8xf16>
     }
   }
   kernel.return
@@ -93959,7 +94027,7 @@ kernel.def export("dsa64_carry_proj_knorm") @dsa64_carry_proj_knorm() {
   %threads = index.constant 32 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%groups, %rows, %unit) workgroup_size(%threads, %unit, %unit) : index
-} launch(%input: buffer, %gain: buffer, %bias: buffer, %cache_buf: buffer, %base_o: offset, %positions: buffer, %row_of_tok: buffer) {
+} launch(%row_origins: buffer, %input: buffer, %gain: buffer, %bias: buffer, %cache_buf: buffer, %positions: buffer, %row_of_tok: buffer) {
   %off = index.constant 0 : offset
   %group = kernel.workgroup.id<x> : index
   %tid = kernel.workitem.id<x> : index
@@ -93975,18 +94043,19 @@ kernel.def export("dsa64_carry_proj_knorm") @dsa64_carry_proj_knorm() {
   scf.if %live {
     %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
     %row = index.cast %rb : i32 to index
-    %rstride = index.constant 713363712 : offset
-    %rrel = index.scale %row, %rstride : index, offset -> offset
-    %dst_o = index.add %base_o, %rrel : offset
+    %idx = index.cast %p : i32 to index
+    %pos_idx = index.assume %idx [range(%idx, 0, 1048575)] : index
+    %pg_zero = index.constant 0 : offset
+    %pg_off, %slot = func.call @dsa_page_slot(%row_origins, %row, %pos_idx, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ikq_d = index.constant 17408 : offset
+    %pg_iks_d = index.constant 21504 : offset
+    %pg_ikq_o = index.add %pg_off, %pg_ikq_d : offset
+    %pg_iks_o = index.add %pg_off, %pg_iks_d : offset
     %x = buffer.view %input[%off] : buffer -> view<64x32x4xf32>
     %g = buffer.view %gain[%off] : buffer -> view<32x4xbf16>
     %b = buffer.view %bias[%off] : buffer -> view<32x4xbf16>
-    %y = buffer.view %cache_buf[%dst_o] : buffer -> view<1048576x32x4xi8>
-    %ys_delta = index.constant 134217728 : offset
-    %ys_off = index.add %dst_o, %ys_delta : offset
-    %ys = buffer.view %cache_buf[%ys_off] : buffer -> view<1048576x4xf16>
-    %idx = index.cast %p : i32 to index
-    %slot = index.assume %idx [range(%idx, 0, 1048575)] : index
+    %y = buffer.view %cache_buf[%pg_ikq_o] : buffer -> view<32x32x4xi8>
+    %ys = buffer.view %cache_buf[%pg_iks_o] : buffer -> view<32x4xf16>
     %seed = scalar.constant 0.0 : f32
     %size = scalar.constant 128.0 : f32
     %eps = scalar.constant 1.0e-6 : f32
@@ -94038,14 +94107,14 @@ kernel.def export("dsa64_carry_proj_knorm") @dsa64_carry_proj_knorm() {
     %q8k_cl1 = vector.minnumf %q8k_cl0, %q8k_hi : vector<4xf32>
     %q8k_rnd = vector.roundevenf %q8k_cl1 : vector<4xf32>
     %q8k_qi = vector.fptosi %q8k_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8k_qi, %y[%slot, %tid, 0] : vector<4xi8>, view<1048576x32x4xi8>
+    vector.store %q8k_qi, %y[%slot, %tid, 0] : vector<4xi8>, view<32x32x4xi8>
     %q8k_c8 = index.constant 8 : index
     %q8k_i0 = index.constant 0 : index
     %q8k_blk = index.div %tid, %q8k_c8 : index
     %q8k_sub = index.rem %tid, %q8k_c8 : index
     %q8k_is_b0 = index.cmp eq, %q8k_sub, %q8k_i0 : index
     scf.if %q8k_is_b0 {
-      view.store %q8k_sc_h, %ys[%slot, %q8k_blk] : f16, view<1048576x4xf16>
+      view.store %q8k_sc_h, %ys[%slot, %q8k_blk] : f16, view<32x4xf16>
     }
   }
   kernel.return
@@ -94057,7 +94126,7 @@ kernel.def export("dsa64_carry_append") @dsa64_carry_append() {
   %wg = index.constant 64 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %unit) workgroup_size(%wg, %unit, %unit) : index
-} launch(%buf_pos: buffer, %row_of_tok: buffer, %buf_k: buffer, %buf_v: buffer, %cache_buf: buffer, %k_off: offset, %v_off: offset) {
+} launch(%row_origins: buffer, %buf_pos: buffer, %row_of_tok: buffer, %buf_k: buffer, %buf_v: buffer, %cache_buf: buffer) {
   %o = index.constant 0 : offset
   %pos = buffer.view %buf_pos[%o] : buffer -> view<64xi32>
   %rows = buffer.view %row_of_tok[%o] : buffer -> view<64xi32>
@@ -94073,22 +94142,22 @@ kernel.def export("dsa64_carry_append") @dsa64_carry_append() {
   scf.if %live {
     %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
     %row = index.cast %rb : i32 to index
-    %rstride = index.constant 713363712 : offset
-    %rrel = index.scale %row, %rstride : index, offset -> offset
-    %ko = index.add %k_off, %rrel : offset
-    %vo = index.add %v_off, %rrel : offset
+    %raw = index.cast %p : i32 to index
+    %pos_idx = index.assume %raw [range(%raw, 0, 1048575)] : index
+    %pg_zero = index.constant 0 : offset
+    %pg_off, %t = func.call @dsa_page_slot(%row_origins, %row, %pos_idx, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ks_d = index.constant 8192 : offset
+    %pg_vq_d = index.constant 8704 : offset
+    %pg_vs_d = index.constant 16896 : offset
+    %pg_ks_o = index.add %pg_off, %pg_ks_d : offset
+    %pg_vq_o = index.add %pg_off, %pg_vq_d : offset
+    %pg_vs_o = index.add %pg_off, %pg_vs_d : offset
     %k = buffer.view %buf_k[%o] : buffer -> view<64x64x4xf32>
     %v = buffer.view %buf_v[%o] : buffer -> view<64x64x4xf32>
-    %keys = buffer.view %cache_buf[%ko] : buffer -> view<1048576x64x4xi8>
-    %ks_delta = index.constant 268435456 : offset
-    %ks_off = index.add %ko, %ks_delta : offset
-    %keys_s = buffer.view %cache_buf[%ks_off] : buffer -> view<1048576x8xf16>
-    %vals = buffer.view %cache_buf[%vo] : buffer -> view<1048576x64x4xi8>
-    %vs_delta = index.constant 268435456 : offset
-    %vs_off = index.add %vo, %vs_delta : offset
-    %vals_s = buffer.view %cache_buf[%vs_off] : buffer -> view<1048576x8xf16>
-    %raw = index.cast %p : i32 to index
-    %t = index.assume %raw [range(%raw, 0, 1048575)] : index
+    %keys = buffer.view %cache_buf[%pg_off] : buffer -> view<32x64x4xi8>
+    %keys_s = buffer.view %cache_buf[%pg_ks_o] : buffer -> view<32x8xf16>
+    %vals = buffer.view %cache_buf[%pg_vq_o] : buffer -> view<32x64x4xi8>
+    %vals_s = buffer.view %cache_buf[%pg_vs_o] : buffer -> view<32x8xf16>
     %key = vector.load %k[%r, %l, 0] : view<64x64x4xf32> -> vector<4xf32>
     %val = vector.load %v[%r, %l, 0] : view<64x64x4xf32> -> vector<4xf32>
     %q8ak_av = vector.absf %key : vector<4xf32>
@@ -94120,14 +94189,14 @@ kernel.def export("dsa64_carry_append") @dsa64_carry_append() {
     %q8ak_cl1 = vector.minnumf %q8ak_cl0, %q8ak_hi : vector<4xf32>
     %q8ak_rnd = vector.roundevenf %q8ak_cl1 : vector<4xf32>
     %q8ak_qi = vector.fptosi %q8ak_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+    vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
     %q8ak_c8 = index.constant 8 : index
     %q8ak_i0 = index.constant 0 : index
     %q8ak_blk = index.div %l, %q8ak_c8 : index
     %q8ak_sub = index.rem %l, %q8ak_c8 : index
     %q8ak_is_b0 = index.cmp eq, %q8ak_sub, %q8ak_i0 : index
     scf.if %q8ak_is_b0 {
-      view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<1048576x8xf16>
+      view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<32x8xf16>
     }
     %q8av_av = vector.absf %val : vector<4xf32>
     %q8av_z0 = scalar.constant 0.0 : f32
@@ -94158,14 +94227,14 @@ kernel.def export("dsa64_carry_append") @dsa64_carry_append() {
     %q8av_cl1 = vector.minnumf %q8av_cl0, %q8av_hi : vector<4xf32>
     %q8av_rnd = vector.roundevenf %q8av_cl1 : vector<4xf32>
     %q8av_qi = vector.fptosi %q8av_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+    vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
     %q8av_c8 = index.constant 8 : index
     %q8av_i0 = index.constant 0 : index
     %q8av_blk = index.div %l, %q8av_c8 : index
     %q8av_sub = index.rem %l, %q8av_c8 : index
     %q8av_is_b0 = index.cmp eq, %q8av_sub, %q8av_i0 : index
     scf.if %q8av_is_b0 {
-      view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<1048576x8xf16>
+      view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<32x8xf16>
     }
   }
   kernel.return
@@ -94342,8 +94411,8 @@ kernel.def export("hist_append_multi") @hist_append_multi() {
         %tok = view.load %read_id[0] : view<1xi32> -> i32
         %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
         %row_i = index.cast %rowb : i32 to index
-        %cstride = index.constant 713363712 : offset
-        %hoff = index.constant 713101312 : offset
+        %cstride = index.constant 331776 : offset
+        %hoff = index.constant 69632 : offset
         %crel = index.scale %row_i, %cstride : index, offset -> offset
         %ho = index.add %crel, %hoff : offset
         %hist = buffer.view %carry[%ho] : buffer -> view<65536xi32>
@@ -94418,8 +94487,8 @@ kernel.def export("ngram_propose_1") @ngram_propose_1() {
       %do_search = scalar.andi %ok_L, %ok_k : i1
       %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
       %row_i = index.cast %rowb : i32 to index
-      %cstride = index.constant 713363712 : offset
-      %hoff = index.constant 713101312 : offset
+      %cstride = index.constant 331776 : offset
+      %hoff = index.constant 69632 : offset
       %crel = index.scale %row_i, %cstride : index, offset -> offset
       %ho = index.add %crel, %hoff : offset
       %hist = buffer.view %carry[%ho] : buffer -> view<65536xi32>
@@ -94637,8 +94706,8 @@ kernel.def export("ngram_propose_2") @ngram_propose_2() {
       %do_search = scalar.andi %ok_L, %ok_k : i1
       %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
       %row_i = index.cast %rowb : i32 to index
-      %cstride = index.constant 713363712 : offset
-      %hoff = index.constant 713101312 : offset
+      %cstride = index.constant 331776 : offset
+      %hoff = index.constant 69632 : offset
       %crel = index.scale %row_i, %cstride : index, offset -> offset
       %ho = index.add %crel, %hoff : offset
       %hist = buffer.view %carry[%ho] : buffer -> view<65536xi32>
@@ -94856,8 +94925,8 @@ kernel.def export("ngram_propose_4") @ngram_propose_4() {
       %do_search = scalar.andi %ok_L, %ok_k : i1
       %rowb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
       %row_i = index.cast %rowb : i32 to index
-      %cstride = index.constant 713363712 : offset
-      %hoff = index.constant 713101312 : offset
+      %cstride = index.constant 331776 : offset
+      %hoff = index.constant 69632 : offset
       %crel = index.scale %row_i, %cstride : index, offset -> offset
       %ho = index.add %crel, %hoff : offset
       %hist = buffer.view %carry[%ho] : buffer -> view<65536xi32>
@@ -111163,7 +111232,7 @@ kernel.def export("warm_gather_c32") @warm_gather_c32() {
       %row32 = view.load %rowv[%p] : view<32xi32> -> i32
       %rb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
       %row_id = index.cast %rb : i32 to index
-      %cstride = index.constant 713363712 : offset
+      %cstride = index.constant 331776 : offset
       %crel = index.scale %row_id, %cstride : index, offset -> offset
       %cv = buffer.view %carry[%crel] : buffer -> view<3x256x4xf32>
       %ov = vector.load %cv[%r, %l, 0] : view<3x256x4xf32> -> vector<4xf32>
@@ -115411,7 +115480,7 @@ kernel.def export("dsa32_carry_proj_knorm") @dsa32_carry_proj_knorm() {
   %threads = index.constant 32 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%groups, %rows, %unit) workgroup_size(%threads, %unit, %unit) : index
-} launch(%input: buffer, %gain: buffer, %bias: buffer, %carry: buffer, %base_o: offset, %positions: buffer, %row_of_tok: buffer, %w_pm: buffer) {
+} launch(%row_origins: buffer, %input: buffer, %gain: buffer, %bias: buffer, %arena: buffer, %positions: buffer, %row_of_tok: buffer, %w_pm: buffer) {
   %off = index.constant 0 : offset
   %group = kernel.workgroup.id<x> : index
   %tid = kernel.workitem.id<x> : index
@@ -115432,18 +115501,19 @@ kernel.def export("dsa32_carry_proj_knorm") @dsa32_carry_proj_knorm() {
     scf.if %live {
       %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
       %row = index.cast %rb : i32 to index
-      %rstride = index.constant 713363712 : offset
-      %rrel = index.scale %row, %rstride : index, offset -> offset
-      %dst_o = index.add %base_o, %rrel : offset
+      %idx = index.cast %p : i32 to index
+      %pos_idx = index.assume %idx [range(%idx, 0, 1048575)] : index
+      %pg_zero = index.constant 0 : offset
+      %pg_off, %slot = func.call @dsa_page_slot(%row_origins, %row, %pos_idx, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+      %pg_ikq_d = index.constant 17408 : offset
+      %pg_iks_d = index.constant 21504 : offset
+      %pg_ikq_o = index.add %pg_off, %pg_ikq_d : offset
+      %pg_iks_o = index.add %pg_off, %pg_iks_d : offset
       %x = buffer.view %input[%off] : buffer -> view<32x32x4xf32>
       %g = buffer.view %gain[%off] : buffer -> view<32x4xbf16>
       %b = buffer.view %bias[%off] : buffer -> view<32x4xbf16>
-      %y = buffer.view %carry[%dst_o] : buffer -> view<1048576x32x4xi8>
-      %ys_delta = index.constant 134217728 : offset
-      %ys_off = index.add %dst_o, %ys_delta : offset
-      %ys = buffer.view %carry[%ys_off] : buffer -> view<1048576x4xf16>
-      %idx = index.cast %p : i32 to index
-      %slot = index.assume %idx [range(%idx, 0, 1048575)] : index
+      %y = buffer.view %arena[%pg_ikq_o] : buffer -> view<32x32x4xi8>
+      %ys = buffer.view %arena[%pg_iks_o] : buffer -> view<32x4xf16>
       %seed = scalar.constant 0.0 : f32
       %size = scalar.constant 128.0 : f32
       %eps = scalar.constant 1.0e-6 : f32
@@ -115495,14 +115565,14 @@ kernel.def export("dsa32_carry_proj_knorm") @dsa32_carry_proj_knorm() {
       %q8k_cl1 = vector.minnumf %q8k_cl0, %q8k_hi : vector<4xf32>
       %q8k_rnd = vector.roundevenf %q8k_cl1 : vector<4xf32>
       %q8k_qi = vector.fptosi %q8k_rnd : vector<4xf32> to vector<4xi8>
-      vector.store %q8k_qi, %y[%slot, %tid, 0] : vector<4xi8>, view<1048576x32x4xi8>
+      vector.store %q8k_qi, %y[%slot, %tid, 0] : vector<4xi8>, view<32x32x4xi8>
       %q8k_c8 = index.constant 8 : index
       %q8k_i0 = index.constant 0 : index
       %q8k_blk = index.div %tid, %q8k_c8 : index
       %q8k_sub = index.rem %tid, %q8k_c8 : index
       %q8k_is_b0 = index.cmp eq, %q8k_sub, %q8k_i0 : index
       scf.if %q8k_is_b0 {
-        view.store %q8k_sc_h, %ys[%slot, %q8k_blk] : f16, view<1048576x4xf16>
+        view.store %q8k_sc_h, %ys[%slot, %q8k_blk] : f16, view<32x4xf16>
       }
     }
   }
@@ -115515,7 +115585,7 @@ kernel.def export("dsa32_carry_append") @dsa32_carry_append() {
   %wg = index.constant 64 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %unit) workgroup_size(%wg, %unit, %unit) : index
-} launch(%buf_pos: buffer, %row_of_tok: buffer, %buf_k: buffer, %buf_v: buffer, %carry: buffer, %k_off: offset, %v_off: offset, %w_pm: buffer) {
+} launch(%row_origins: buffer, %buf_pos: buffer, %row_of_tok: buffer, %buf_k: buffer, %buf_v: buffer, %arena: buffer, %w_pm: buffer) {
   %o = index.constant 0 : offset
   %r = kernel.workgroup.id<y> : index
   %l = kernel.workitem.id<x> : index
@@ -115536,22 +115606,22 @@ kernel.def export("dsa32_carry_append") @dsa32_carry_append() {
     scf.if %live {
       %rb = scalar.assume %r32 [range(%r32, 0, 3)] : i32
       %row = index.cast %rb : i32 to index
-      %rstride = index.constant 713363712 : offset
-      %rrel = index.scale %row, %rstride : index, offset -> offset
-      %ko = index.add %k_off, %rrel : offset
-      %vo = index.add %v_off, %rrel : offset
+      %raw = index.cast %p : i32 to index
+      %pos_idx = index.assume %raw [range(%raw, 0, 1048575)] : index
+      %pg_zero = index.constant 0 : offset
+      %pg_off, %t = func.call @dsa_page_slot(%row_origins, %row, %pos_idx, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+      %pg_ks_d = index.constant 8192 : offset
+      %pg_vq_d = index.constant 8704 : offset
+      %pg_vs_d = index.constant 16896 : offset
+      %pg_ks_o = index.add %pg_off, %pg_ks_d : offset
+      %pg_vq_o = index.add %pg_off, %pg_vq_d : offset
+      %pg_vs_o = index.add %pg_off, %pg_vs_d : offset
       %k = buffer.view %buf_k[%o] : buffer -> view<32x64x4xf32>
       %v = buffer.view %buf_v[%o] : buffer -> view<32x64x4xf32>
-      %keys = buffer.view %carry[%ko] : buffer -> view<1048576x64x4xi8>
-      %ks_delta = index.constant 268435456 : offset
-      %ks_off = index.add %ko, %ks_delta : offset
-      %keys_s = buffer.view %carry[%ks_off] : buffer -> view<1048576x8xf16>
-      %vals = buffer.view %carry[%vo] : buffer -> view<1048576x64x4xi8>
-      %vs_delta = index.constant 268435456 : offset
-      %vs_off = index.add %vo, %vs_delta : offset
-      %vals_s = buffer.view %carry[%vs_off] : buffer -> view<1048576x8xf16>
-      %raw = index.cast %p : i32 to index
-      %t = index.assume %raw [range(%raw, 0, 1048575)] : index
+      %keys = buffer.view %arena[%pg_off] : buffer -> view<32x64x4xi8>
+      %keys_s = buffer.view %arena[%pg_ks_o] : buffer -> view<32x8xf16>
+      %vals = buffer.view %arena[%pg_vq_o] : buffer -> view<32x64x4xi8>
+      %vals_s = buffer.view %arena[%pg_vs_o] : buffer -> view<32x8xf16>
       %key = vector.load %k[%r, %l, 0] : view<32x64x4xf32> -> vector<4xf32>
       %val = vector.load %v[%r, %l, 0] : view<32x64x4xf32> -> vector<4xf32>
       %q8ak_av = vector.absf %key : vector<4xf32>
@@ -115583,14 +115653,14 @@ kernel.def export("dsa32_carry_append") @dsa32_carry_append() {
       %q8ak_cl1 = vector.minnumf %q8ak_cl0, %q8ak_hi : vector<4xf32>
       %q8ak_rnd = vector.roundevenf %q8ak_cl1 : vector<4xf32>
       %q8ak_qi = vector.fptosi %q8ak_rnd : vector<4xf32> to vector<4xi8>
-      vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+      vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
       %q8ak_c8 = index.constant 8 : index
       %q8ak_i0 = index.constant 0 : index
       %q8ak_blk = index.div %l, %q8ak_c8 : index
       %q8ak_sub = index.rem %l, %q8ak_c8 : index
       %q8ak_is_b0 = index.cmp eq, %q8ak_sub, %q8ak_i0 : index
       scf.if %q8ak_is_b0 {
-        view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<1048576x8xf16>
+        view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<32x8xf16>
       }
       %q8av_av = vector.absf %val : vector<4xf32>
       %q8av_z0 = scalar.constant 0.0 : f32
@@ -115621,14 +115691,14 @@ kernel.def export("dsa32_carry_append") @dsa32_carry_append() {
       %q8av_cl1 = vector.minnumf %q8av_cl0, %q8av_hi : vector<4xf32>
       %q8av_rnd = vector.roundevenf %q8av_cl1 : vector<4xf32>
       %q8av_qi = vector.fptosi %q8av_rnd : vector<4xf32> to vector<4xi8>
-      vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+      vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
       %q8av_c8 = index.constant 8 : index
       %q8av_i0 = index.constant 0 : index
       %q8av_blk = index.div %l, %q8av_c8 : index
       %q8av_sub = index.rem %l, %q8av_c8 : index
       %q8av_is_b0 = index.cmp eq, %q8av_sub, %q8av_i0 : index
       scf.if %q8av_is_b0 {
-        view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<1048576x8xf16>
+        view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<32x8xf16>
       }
     }
   }
@@ -116227,7 +116297,7 @@ kernel.def export("dsa1_carry_proj_knorm_r_g") @dsa1_carry_proj_knorm_r_g() {
   %threads = index.constant 32 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%groups, %rows, %unit) workgroup_size(%threads, %unit, %unit) : index
-} launch(%input: buffer, %gain: buffer, %bias: buffer, %out: buffer, %positions: buffer, %r_meta: buffer, %k_off: offset, %need_mtp: buffer) {
+} launch(%row_origins: buffer, %input: buffer, %gain: buffer, %bias: buffer, %out: buffer, %positions: buffer, %r_meta: buffer, %need_mtp: buffer) {
   %nm_o0 = index.constant 0 : offset
   %nm_v0 = buffer.view %need_mtp[%nm_o0] : buffer -> view<1xi32>
   %nm_val = view.load %nm_v0[0] : view<1xi32> -> i32
@@ -116239,19 +116309,12 @@ kernel.def export("dsa1_carry_proj_knorm_r_g") @dsa1_carry_proj_knorm_r_g() {
     %r_row32 = view.load %r_mv[7] : view<8xi32> -> i32
     %r_rowb = scalar.assume %r_row32 [range(%r_row32, 0, 3)] : i32
     %r_row = index.cast %r_rowb : i32 to index
-    %r_stride = index.constant 713363712 : offset
-    %r_rel = index.scale %r_row, %r_stride : index, offset -> offset
-    %r_off_0 = index.add %k_off, %r_rel : offset
     %off = index.constant 0 : offset
     %group = kernel.workgroup.id<x> : index
     %tid = kernel.workitem.id<x> : index
     %x = buffer.view %input[%off] : buffer -> view<1x32x4xf32>
     %g = buffer.view %gain[%off] : buffer -> view<32x4xbf16>
     %b = buffer.view %bias[%off] : buffer -> view<32x4xbf16>
-    %y = buffer.view %out[%r_off_0] : buffer -> view<1048576x32x4xi8>
-    %ys_delta = index.constant 134217728 : offset
-    %ys_off = index.add %r_off_0, %ys_delta : offset
-    %ys = buffer.view %out[%ys_off] : buffer -> view<1048576x4xf16>
     %pos = buffer.view %positions[%off] : buffer -> view<1xi32>
     %p = view.load %pos[%group] : view<1xi32> -> i32
     %cap = scalar.constant 1048576 : i32
@@ -116296,6 +116359,14 @@ kernel.def export("dsa1_carry_proj_knorm_r_g") @dsa1_carry_proj_knorm_r_g() {
     %scaled = vector.mulf %unit, %gamma : vector<4xf32>
     %result = vector.addf %scaled, %beta : vector<4xf32>
     scf.if %live {
+    %pg_zero = index.constant 0 : offset
+    %pg_off, %pg_slot = func.call @dsa_page_slot(%row_origins, %r_row, %slot, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ikq_d = index.constant 17408 : offset
+    %pg_iks_d = index.constant 21504 : offset
+    %pg_ikq_o = index.add %pg_off, %pg_ikq_d : offset
+    %pg_iks_o = index.add %pg_off, %pg_iks_d : offset
+    %y = buffer.view %out[%pg_ikq_o] : buffer -> view<32x32x4xi8>
+    %ys = buffer.view %out[%pg_iks_o] : buffer -> view<32x4xf16>
     %q8k_av = vector.absf %result : vector<4xf32>
     %q8k_z0 = scalar.constant 0.0 : f32
     %q8k_lm = vector.reduce<maxnumf> %q8k_av, %q8k_z0 : vector<4xf32>, f32
@@ -116325,14 +116396,14 @@ kernel.def export("dsa1_carry_proj_knorm_r_g") @dsa1_carry_proj_knorm_r_g() {
     %q8k_cl1 = vector.minnumf %q8k_cl0, %q8k_hi : vector<4xf32>
     %q8k_rnd = vector.roundevenf %q8k_cl1 : vector<4xf32>
     %q8k_qi = vector.fptosi %q8k_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8k_qi, %y[%slot, %j, 0] : vector<4xi8>, view<1048576x32x4xi8>
+    vector.store %q8k_qi, %y[%pg_slot, %j, 0] : vector<4xi8>, view<32x32x4xi8>
     %q8k_c8 = index.constant 8 : index
     %q8k_i0 = index.constant 0 : index
     %q8k_blk = index.div %j, %q8k_c8 : index
     %q8k_sub = index.rem %j, %q8k_c8 : index
     %q8k_is_b0 = index.cmp eq, %q8k_sub, %q8k_i0 : index
     scf.if %q8k_is_b0 {
-      view.store %q8k_sc_h, %ys[%slot, %q8k_blk] : f16, view<1048576x4xf16>
+      view.store %q8k_sc_h, %ys[%pg_slot, %q8k_blk] : f16, view<32x4xf16>
     }
     }
     }
@@ -116346,7 +116417,7 @@ kernel.def export("dsa1_carry_score_r_g") @dsa1_carry_score_r_g() {
   %wave = index.constant 32 : index
   %c1 = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %c1) workgroup_size(%wave, %c1, %c1) : index
-} launch(%pos: buffer, %q: buffer, %weights: buffer, %cache: buffer, %scores: buffer, %r_meta: buffer, %k_off: offset, %need_mtp: buffer) {
+} launch(%row_origins: buffer, %pos: buffer, %q: buffer, %weights: buffer, %cache: buffer, %scores: buffer, %r_meta: buffer, %need_mtp: buffer) {
   %nm_o0 = index.constant 0 : offset
   %nm_v0 = buffer.view %need_mtp[%nm_o0] : buffer -> view<1xi32>
   %nm_val = view.load %nm_v0[0] : view<1xi32> -> i32
@@ -116358,17 +116429,10 @@ kernel.def export("dsa1_carry_score_r_g") @dsa1_carry_score_r_g() {
     %r_row32 = view.load %r_mv[7] : view<8xi32> -> i32
     %r_rowb = scalar.assume %r_row32 [range(%r_row32, 0, 3)] : i32
     %r_row = index.cast %r_rowb : i32 to index
-    %r_stride = index.constant 713363712 : offset
-    %r_rel = index.scale %r_row, %r_stride : index, offset -> offset
-    %r_off_0 = index.add %k_off, %r_rel : offset
     %off = index.constant 0 : offset
     %p = buffer.view %pos[%off] : buffer -> view<1xi32>
     %x = buffer.view %q[%off] : buffer -> view<1x4x128xf32>
     %w = buffer.view %weights[%off] : buffer -> view<1x4xf32>
-    %k = buffer.view %cache[%r_off_0] : buffer -> view<1048576x128xi8>
-    %ks_delta = index.constant 134217728 : offset
-    %ks_off = index.add %r_off_0, %ks_delta : offset
-    %ks_idx = buffer.view %cache[%ks_off] : buffer -> view<1048576x4xf16>
     %y = buffer.view %scores[%off] : buffer -> view<1x1048576xf32>
     %tile = kernel.workgroup.id<x> : index
     %blk_wg = kernel.workgroup.id<y> : index
@@ -116403,14 +116467,25 @@ kernel.def export("dsa1_carry_score_r_g") @dsa1_carry_score_r_g() {
       %s = index.add %base, %row : index
       %s32 = index.cast %s : index to i32
       %valid = scalar.cmpi sge, %last, %s32 : i32
-      %safe = scf.select %valid, %s, %base : index
+      %pg_zero = index.constant 0 : offset
+      %pg_base_b = index.assume %base [range(%base, 0, 1048572)] : index
+      %pg_off, %pg_bslot = func.call @dsa_page_slot(%row_origins, %r_row, %pg_base_b, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+      %pg_sslot_r = index.add %pg_bslot, %row : index
+      %pg_sslot = index.assume %pg_sslot_r [range(%pg_sslot_r, 0, 31)] : index
+      %pg_slot = scf.select %valid, %pg_sslot, %pg_bslot : index
+      %pg_ikq_d = index.constant 17408 : offset
+      %pg_iks_d = index.constant 21504 : offset
+      %pg_ikq_o = index.add %pg_off, %pg_ikq_d : offset
+      %pg_iks_o = index.add %pg_off, %pg_iks_d : offset
+      %k = buffer.view %cache[%pg_ikq_o] : buffer -> view<32x128xi8>
+      %ks_idx = buffer.view %cache[%pg_iks_o] : buffer -> view<32x4xf16>
       %part = index.rem %lane, %c8 : index
       %d = index.mul %part, %c16 : index
-      %key_qi = vector.load %k[%safe, %d] : view<1048576x128xi8> -> vector<16xi8>
+      %key_qi = vector.load %k[%pg_slot, %d] : view<32x128xi8> -> vector<16xi8>
       %key_qf = vector.sitofp %key_qi : vector<16xi8> to vector<16xf32>
       %key_c32 = index.constant 32 : index
       %key_blk = index.div %d, %key_c32 : index
-      %key_sh = view.load %ks_idx[%safe, %key_blk] : view<1048576x4xf16> -> f16
+      %key_sh = view.load %ks_idx[%pg_slot, %key_blk] : view<32x4xf16> -> f16
       %key_sf = scalar.extf %key_sh : f16 to f32
       %key_sv = vector.splat %key_sf : vector<16xf32>
       %key = vector.mulf %key_qf, %key_sv : vector<16xf32>
@@ -116480,7 +116555,7 @@ kernel.def export("dsa1_carry_append_r_g") @dsa1_carry_append_r_g() {
   %wg = index.constant 64 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %unit) workgroup_size(%wg, %unit, %unit) : index
-} launch(%buf_pos: buffer, %buf_k: buffer, %buf_v: buffer, %buf_keys: buffer, %buf_vals: buffer, %r_meta: buffer, %k_off: offset, %v_off: offset, %need_mtp: buffer) {
+} launch(%row_origins: buffer, %buf_pos: buffer, %buf_k: buffer, %buf_v: buffer, %arena: buffer, %r_meta: buffer, %need_mtp: buffer) {
   %nm_o0 = index.constant 0 : offset
   %nm_v0 = buffer.view %need_mtp[%nm_o0] : buffer -> view<1xi32>
   %nm_val = view.load %nm_v0[0] : view<1xi32> -> i32
@@ -116492,22 +116567,10 @@ kernel.def export("dsa1_carry_append_r_g") @dsa1_carry_append_r_g() {
     %r_row32 = view.load %r_mv[7] : view<8xi32> -> i32
     %r_rowb = scalar.assume %r_row32 [range(%r_row32, 0, 3)] : i32
     %r_row = index.cast %r_rowb : i32 to index
-    %r_stride = index.constant 713363712 : offset
-    %r_rel = index.scale %r_row, %r_stride : index, offset -> offset
-    %r_off_0 = index.add %k_off, %r_rel : offset
-    %r_off_1 = index.add %v_off, %r_rel : offset
     %o = index.constant 0 : offset
     %pos = buffer.view %buf_pos[%o] : buffer -> view<1xi32>
     %k = buffer.view %buf_k[%o] : buffer -> view<1x64x4xf32>
     %v = buffer.view %buf_v[%o] : buffer -> view<1x64x4xf32>
-    %keys = buffer.view %buf_keys[%r_off_0] : buffer -> view<1048576x64x4xi8>
-    %ks_delta = index.constant 268435456 : offset
-    %ks_off = index.add %r_off_0, %ks_delta : offset
-    %keys_s = buffer.view %buf_keys[%ks_off] : buffer -> view<1048576x8xf16>
-    %vals = buffer.view %buf_vals[%r_off_1] : buffer -> view<1048576x64x4xi8>
-    %vs_delta = index.constant 268435456 : offset
-    %vs_off = index.add %r_off_1, %vs_delta : offset
-    %vals_s = buffer.view %buf_vals[%vs_off] : buffer -> view<1048576x8xf16>
     %x = kernel.workgroup.id<x> : index
     %r = kernel.workgroup.id<y> : index
     %l = kernel.workitem.id<x> : index
@@ -116527,7 +116590,19 @@ kernel.def export("dsa1_carry_append_r_g") @dsa1_carry_append_r_g() {
     %write = scalar.cmpi ne, %before, %p : i32
     scf.if %write {
     %raw = index.cast %p : i32 to index
-    %t = index.assume %raw [range(%raw, 0, 1048575)] : index
+    %pos_idx = index.assume %raw [range(%raw, 0, 1048575)] : index
+    %pg_zero = index.constant 0 : offset
+    %pg_off, %t = func.call @dsa_page_slot(%row_origins, %r_row, %pos_idx, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ks_d = index.constant 8192 : offset
+    %pg_vq_d = index.constant 8704 : offset
+    %pg_vs_d = index.constant 16896 : offset
+    %pg_ks_o = index.add %pg_off, %pg_ks_d : offset
+    %pg_vq_o = index.add %pg_off, %pg_vq_d : offset
+    %pg_vs_o = index.add %pg_off, %pg_vs_d : offset
+    %keys = buffer.view %arena[%pg_off] : buffer -> view<32x64x4xi8>
+    %keys_s = buffer.view %arena[%pg_ks_o] : buffer -> view<32x8xf16>
+    %vals = buffer.view %arena[%pg_vq_o] : buffer -> view<32x64x4xi8>
+    %vals_s = buffer.view %arena[%pg_vs_o] : buffer -> view<32x8xf16>
     %key = vector.load %k[%r, %l, 0] : view<1x64x4xf32> -> vector<4xf32>
     %val = vector.load %v[%r, %l, 0] : view<1x64x4xf32> -> vector<4xf32>
     %q8ak_av = vector.absf %key : vector<4xf32>
@@ -116559,14 +116634,14 @@ kernel.def export("dsa1_carry_append_r_g") @dsa1_carry_append_r_g() {
     %q8ak_cl1 = vector.minnumf %q8ak_cl0, %q8ak_hi : vector<4xf32>
     %q8ak_rnd = vector.roundevenf %q8ak_cl1 : vector<4xf32>
     %q8ak_qi = vector.fptosi %q8ak_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+    vector.store %q8ak_qi, %keys[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
     %q8ak_c8 = index.constant 8 : index
     %q8ak_i0 = index.constant 0 : index
     %q8ak_blk = index.div %l, %q8ak_c8 : index
     %q8ak_sub = index.rem %l, %q8ak_c8 : index
     %q8ak_is_b0 = index.cmp eq, %q8ak_sub, %q8ak_i0 : index
     scf.if %q8ak_is_b0 {
-      view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<1048576x8xf16>
+      view.store %q8ak_sc_h, %keys_s[%t, %q8ak_blk] : f16, view<32x8xf16>
     }
     %q8av_av = vector.absf %val : vector<4xf32>
     %q8av_z0 = scalar.constant 0.0 : f32
@@ -116597,14 +116672,14 @@ kernel.def export("dsa1_carry_append_r_g") @dsa1_carry_append_r_g() {
     %q8av_cl1 = vector.minnumf %q8av_cl0, %q8av_hi : vector<4xf32>
     %q8av_rnd = vector.roundevenf %q8av_cl1 : vector<4xf32>
     %q8av_qi = vector.fptosi %q8av_rnd : vector<4xf32> to vector<4xi8>
-    vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<1048576x64x4xi8>
+    vector.store %q8av_qi, %vals[%t, %l, 0] : vector<4xi8>, view<32x64x4xi8>
     %q8av_c8 = index.constant 8 : index
     %q8av_i0 = index.constant 0 : index
     %q8av_blk = index.div %l, %q8av_c8 : index
     %q8av_sub = index.rem %l, %q8av_c8 : index
     %q8av_is_b0 = index.cmp eq, %q8av_sub, %q8av_i0 : index
     scf.if %q8av_is_b0 {
-      view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<1048576x8xf16>
+      view.store %q8av_sc_h, %vals_s[%t, %q8av_blk] : f16, view<32x8xf16>
     }
     }
     }
@@ -116618,7 +116693,7 @@ kernel.def export("dsa1_carry_scores_r_g") @dsa1_carry_scores_r_g() {
   %wg = index.constant 32 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %unit) workgroup_size(%wg, %unit, %unit) : index
-} launch(%buf_pos: buffer, %buf_q: buffer, %buf_keys: buffer, %buf_indices: buffer, %buf_scores: buffer, %r_meta: buffer, %k_off: offset, %need_mtp: buffer) {
+} launch(%row_origins: buffer, %buf_pos: buffer, %buf_q: buffer, %buf_keys: buffer, %buf_indices: buffer, %buf_scores: buffer, %r_meta: buffer, %need_mtp: buffer) {
   %nm_o0 = index.constant 0 : offset
   %nm_v0 = buffer.view %need_mtp[%nm_o0] : buffer -> view<1xi32>
   %nm_val = view.load %nm_v0[0] : view<1xi32> -> i32
@@ -116630,16 +116705,10 @@ kernel.def export("dsa1_carry_scores_r_g") @dsa1_carry_scores_r_g() {
     %r_row32 = view.load %r_mv[7] : view<8xi32> -> i32
     %r_rowb = scalar.assume %r_row32 [range(%r_row32, 0, 3)] : i32
     %r_row = index.cast %r_rowb : i32 to index
-    %r_stride = index.constant 713363712 : offset
-    %r_rel = index.scale %r_row, %r_stride : index, offset -> offset
-    %r_off_0 = index.add %k_off, %r_rel : offset
+    %pg_zero = index.constant 0 : offset
     %o = index.constant 0 : offset
     %pos = buffer.view %buf_pos[%o] : buffer -> view<1xi32>
     %q = buffer.view %buf_q[%o] : buffer -> view<1x4x4x32x8xf32>
-    %keys = buffer.view %buf_keys[%r_off_0] : buffer -> view<1048576x32x8xi8>
-    %ks_delta = index.constant 268435456 : offset
-    %ks_off = index.add %r_off_0, %ks_delta : offset
-    %keys_s = buffer.view %buf_keys[%ks_off] : buffer -> view<1048576x8xf16>
     %indices = buffer.view %buf_indices[%o] : buffer -> view<1x512x4xi32>
     %scores = buffer.view %buf_scores[%o] : buffer -> view<1x4x4x512x4xf32>
     %x = kernel.workgroup.id<x> : index
@@ -116683,35 +116752,52 @@ kernel.def export("dsa1_carry_scores_r_g") @dsa1_carry_scores_r_g() {
     %q1 = vector.load %q[%r, %block, 1, %l, 0] : view<1x4x4x32x8xf32> -> vector<8xf32>
     %q2 = vector.load %q[%r, %block, 2, %l, 0] : view<1x4x4x32x8xf32> -> vector<8xf32>
     %q3 = vector.load %q[%r, %block, 3, %l, 0] : view<1x4x4x32x8xf32> -> vector<8xf32>
+    %pg_ks_d = index.constant 8192 : offset
+    %pg_k0_o, %pg_k0_s = func.call @dsa_page_slot(%row_origins, %r_row, %t0, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ks0_o = index.add %pg_k0_o, %pg_ks_d : offset
+    %pg_keys_0 = buffer.view %buf_keys[%pg_k0_o] : buffer -> view<32x32x8xi8>
+    %pg_keys_s0 = buffer.view %buf_keys[%pg_ks0_o] : buffer -> view<32x8xf16>
     %dq_k0_c4 = index.constant 4 : index
     %dq_k0_blk = index.div %l, %dq_k0_c4 : index
-    %dq_k0_qi = vector.load %keys[%t0, %l, 0] : view<1048576x32x8xi8> -> vector<8xi8>
+    %dq_k0_qi = vector.load %pg_keys_0[%pg_k0_s, %l, 0] : view<32x32x8xi8> -> vector<8xi8>
     %dq_k0_qf = vector.sitofp %dq_k0_qi : vector<8xi8> to vector<8xf32>
-    %dq_k0_sh = view.load %keys_s[%t0, %dq_k0_blk] : view<1048576x8xf16> -> f16
+    %dq_k0_sh = view.load %pg_keys_s0[%pg_k0_s, %dq_k0_blk] : view<32x8xf16> -> f16
     %dq_k0_sf = scalar.extf %dq_k0_sh : f16 to f32
     %dq_k0_sv = vector.splat %dq_k0_sf : vector<8xf32>
     %k0 = vector.mulf %dq_k0_qf, %dq_k0_sv : vector<8xf32>
+    %pg_k1_o, %pg_k1_s = func.call @dsa_page_slot(%row_origins, %r_row, %t1, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ks1_o = index.add %pg_k1_o, %pg_ks_d : offset
+    %pg_keys_1 = buffer.view %buf_keys[%pg_k1_o] : buffer -> view<32x32x8xi8>
+    %pg_keys_s1 = buffer.view %buf_keys[%pg_ks1_o] : buffer -> view<32x8xf16>
     %dq_k1_c4 = index.constant 4 : index
     %dq_k1_blk = index.div %l, %dq_k1_c4 : index
-    %dq_k1_qi = vector.load %keys[%t1, %l, 0] : view<1048576x32x8xi8> -> vector<8xi8>
+    %dq_k1_qi = vector.load %pg_keys_1[%pg_k1_s, %l, 0] : view<32x32x8xi8> -> vector<8xi8>
     %dq_k1_qf = vector.sitofp %dq_k1_qi : vector<8xi8> to vector<8xf32>
-    %dq_k1_sh = view.load %keys_s[%t1, %dq_k1_blk] : view<1048576x8xf16> -> f16
+    %dq_k1_sh = view.load %pg_keys_s1[%pg_k1_s, %dq_k1_blk] : view<32x8xf16> -> f16
     %dq_k1_sf = scalar.extf %dq_k1_sh : f16 to f32
     %dq_k1_sv = vector.splat %dq_k1_sf : vector<8xf32>
     %k1 = vector.mulf %dq_k1_qf, %dq_k1_sv : vector<8xf32>
+    %pg_k2_o, %pg_k2_s = func.call @dsa_page_slot(%row_origins, %r_row, %t2, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ks2_o = index.add %pg_k2_o, %pg_ks_d : offset
+    %pg_keys_2 = buffer.view %buf_keys[%pg_k2_o] : buffer -> view<32x32x8xi8>
+    %pg_keys_s2 = buffer.view %buf_keys[%pg_ks2_o] : buffer -> view<32x8xf16>
     %dq_k2_c4 = index.constant 4 : index
     %dq_k2_blk = index.div %l, %dq_k2_c4 : index
-    %dq_k2_qi = vector.load %keys[%t2, %l, 0] : view<1048576x32x8xi8> -> vector<8xi8>
+    %dq_k2_qi = vector.load %pg_keys_2[%pg_k2_s, %l, 0] : view<32x32x8xi8> -> vector<8xi8>
     %dq_k2_qf = vector.sitofp %dq_k2_qi : vector<8xi8> to vector<8xf32>
-    %dq_k2_sh = view.load %keys_s[%t2, %dq_k2_blk] : view<1048576x8xf16> -> f16
+    %dq_k2_sh = view.load %pg_keys_s2[%pg_k2_s, %dq_k2_blk] : view<32x8xf16> -> f16
     %dq_k2_sf = scalar.extf %dq_k2_sh : f16 to f32
     %dq_k2_sv = vector.splat %dq_k2_sf : vector<8xf32>
     %k2 = vector.mulf %dq_k2_qf, %dq_k2_sv : vector<8xf32>
+    %pg_k3_o, %pg_k3_s = func.call @dsa_page_slot(%row_origins, %r_row, %t3, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_ks3_o = index.add %pg_k3_o, %pg_ks_d : offset
+    %pg_keys_3 = buffer.view %buf_keys[%pg_k3_o] : buffer -> view<32x32x8xi8>
+    %pg_keys_s3 = buffer.view %buf_keys[%pg_ks3_o] : buffer -> view<32x8xf16>
     %dq_k3_c4 = index.constant 4 : index
     %dq_k3_blk = index.div %l, %dq_k3_c4 : index
-    %dq_k3_qi = vector.load %keys[%t3, %l, 0] : view<1048576x32x8xi8> -> vector<8xi8>
+    %dq_k3_qi = vector.load %pg_keys_3[%pg_k3_s, %l, 0] : view<32x32x8xi8> -> vector<8xi8>
     %dq_k3_qf = vector.sitofp %dq_k3_qi : vector<8xi8> to vector<8xf32>
-    %dq_k3_sh = view.load %keys_s[%t3, %dq_k3_blk] : view<1048576x8xf16> -> f16
+    %dq_k3_sh = view.load %pg_keys_s3[%pg_k3_s, %dq_k3_blk] : view<32x8xf16> -> f16
     %dq_k3_sf = scalar.extf %dq_k3_sh : f16 to f32
     %dq_k3_sv = vector.splat %dq_k3_sf : vector<8xf32>
     %k3 = vector.mulf %dq_k3_qf, %dq_k3_sv : vector<8xf32>
@@ -116799,7 +116885,7 @@ kernel.def export("dsa1_carry_value_r_g") @dsa1_carry_value_r_g() {
   %wg = index.constant 32 : index
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%gx, %gy, %unit) workgroup_size(%wg, %unit, %unit) : index
-} launch(%buf_pos: buffer, %buf_probs: buffer, %buf_vals: buffer, %buf_indices: buffer, %buf_out: buffer, %r_meta: buffer, %v_off: offset, %need_mtp: buffer) {
+} launch(%row_origins: buffer, %buf_pos: buffer, %buf_probs: buffer, %buf_vals: buffer, %buf_indices: buffer, %buf_out: buffer, %r_meta: buffer, %need_mtp: buffer) {
   %nm_o0 = index.constant 0 : offset
   %nm_v0 = buffer.view %need_mtp[%nm_o0] : buffer -> view<1xi32>
   %nm_val = view.load %nm_v0[0] : view<1xi32> -> i32
@@ -116811,16 +116897,10 @@ kernel.def export("dsa1_carry_value_r_g") @dsa1_carry_value_r_g() {
     %r_row32 = view.load %r_mv[7] : view<8xi32> -> i32
     %r_rowb = scalar.assume %r_row32 [range(%r_row32, 0, 3)] : i32
     %r_row = index.cast %r_rowb : i32 to index
-    %r_stride = index.constant 713363712 : offset
-    %r_rel = index.scale %r_row, %r_stride : index, offset -> offset
-    %r_off_0 = index.add %v_off, %r_rel : offset
+    %pg_zero = index.constant 0 : offset
     %o = index.constant 0 : offset
     %pos = buffer.view %buf_pos[%o] : buffer -> view<1xi32>
     %probs = buffer.view %buf_probs[%o] : buffer -> view<1x4x4x512x4xf32>
-    %vals = buffer.view %buf_vals[%r_off_0] : buffer -> view<1048576x2x32x4xi8>
-    %vs_delta = index.constant 268435456 : offset
-    %vs_off = index.add %r_off_0, %vs_delta : offset
-    %vals_s = buffer.view %buf_vals[%vs_off] : buffer -> view<1048576x8xf16>
     %indices = buffer.view %buf_indices[%o] : buffer -> view<1x512x4xi32>
     %out = buffer.view %buf_out[%o] : buffer -> view<1x64x4x4x2x32x4xf32>
     %x = kernel.workgroup.id<x> : index
@@ -116869,46 +116949,68 @@ kernel.def export("dsa1_carry_value_r_g") @dsa1_carry_value_r_g() {
     %pr1 = vector.load %probs[%r, %block, 1, %tile, 0] : view<1x4x4x512x4xf32> -> vector<4xf32>
     %pr2 = vector.load %probs[%r, %block, 2, %tile, 0] : view<1x4x4x512x4xf32> -> vector<4xf32>
     %pr3 = vector.load %probs[%r, %block, 3, %tile, 0] : view<1x4x4x512x4xf32> -> vector<4xf32>
+    %pg_vq_d = index.constant 8704 : offset
+    %pg_vs_d = index.constant 16896 : offset
+    %pg_v0_o, %pg_v0_s = func.call @dsa_page_slot(%row_origins, %r_row, %t0, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_vq0_o = index.add %pg_v0_o, %pg_vq_d : offset
+    %pg_vs0_o = index.add %pg_v0_o, %pg_vs_d : offset
+    %pg_vals_0 = buffer.view %buf_vals[%pg_vq0_o] : buffer -> view<32x2x32x4xi8>
+    %pg_vals_s0 = buffer.view %buf_vals[%pg_vs0_o] : buffer -> view<32x8xf16>
     %dq_v0_c4 = index.constant 4 : index
     %dq_v0_c8 = index.constant 8 : index
     %dq_v0_sub = index.div %l, %dq_v0_c8 : index
     %dq_v0_blk = index.madd %col, %dq_v0_c4, %dq_v0_sub : index
-    %dq_v0_qi = vector.load %vals[%t0, %col, %l, 0] : view<1048576x2x32x4xi8> -> vector<4xi8>
+    %dq_v0_qi = vector.load %pg_vals_0[%pg_v0_s, %col, %l, 0] : view<32x2x32x4xi8> -> vector<4xi8>
     %dq_v0_qf = vector.sitofp %dq_v0_qi : vector<4xi8> to vector<4xf32>
-    %dq_v0_sh = view.load %vals_s[%t0, %dq_v0_blk] : view<1048576x8xf16> -> f16
+    %dq_v0_sh = view.load %pg_vals_s0[%pg_v0_s, %dq_v0_blk] : view<32x8xf16> -> f16
     %dq_v0_sf = scalar.extf %dq_v0_sh : f16 to f32
     %dq_v0_sv = vector.splat %dq_v0_sf : vector<4xf32>
     %v0 = vector.mulf %dq_v0_qf, %dq_v0_sv : vector<4xf32>
     %val0 = scf.select %ok0, %v0, %zeros : vector<4xf32>
+    %pg_v1_o, %pg_v1_s = func.call @dsa_page_slot(%row_origins, %r_row, %t1, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_vq1_o = index.add %pg_v1_o, %pg_vq_d : offset
+    %pg_vs1_o = index.add %pg_v1_o, %pg_vs_d : offset
+    %pg_vals_1 = buffer.view %buf_vals[%pg_vq1_o] : buffer -> view<32x2x32x4xi8>
+    %pg_vals_s1 = buffer.view %buf_vals[%pg_vs1_o] : buffer -> view<32x8xf16>
     %dq_v1_c4 = index.constant 4 : index
     %dq_v1_c8 = index.constant 8 : index
     %dq_v1_sub = index.div %l, %dq_v1_c8 : index
     %dq_v1_blk = index.madd %col, %dq_v1_c4, %dq_v1_sub : index
-    %dq_v1_qi = vector.load %vals[%t1, %col, %l, 0] : view<1048576x2x32x4xi8> -> vector<4xi8>
+    %dq_v1_qi = vector.load %pg_vals_1[%pg_v1_s, %col, %l, 0] : view<32x2x32x4xi8> -> vector<4xi8>
     %dq_v1_qf = vector.sitofp %dq_v1_qi : vector<4xi8> to vector<4xf32>
-    %dq_v1_sh = view.load %vals_s[%t1, %dq_v1_blk] : view<1048576x8xf16> -> f16
+    %dq_v1_sh = view.load %pg_vals_s1[%pg_v1_s, %dq_v1_blk] : view<32x8xf16> -> f16
     %dq_v1_sf = scalar.extf %dq_v1_sh : f16 to f32
     %dq_v1_sv = vector.splat %dq_v1_sf : vector<4xf32>
     %v1 = vector.mulf %dq_v1_qf, %dq_v1_sv : vector<4xf32>
     %val1 = scf.select %ok1, %v1, %zeros : vector<4xf32>
+    %pg_v2_o, %pg_v2_s = func.call @dsa_page_slot(%row_origins, %r_row, %t2, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_vq2_o = index.add %pg_v2_o, %pg_vq_d : offset
+    %pg_vs2_o = index.add %pg_v2_o, %pg_vs_d : offset
+    %pg_vals_2 = buffer.view %buf_vals[%pg_vq2_o] : buffer -> view<32x2x32x4xi8>
+    %pg_vals_s2 = buffer.view %buf_vals[%pg_vs2_o] : buffer -> view<32x8xf16>
     %dq_v2_c4 = index.constant 4 : index
     %dq_v2_c8 = index.constant 8 : index
     %dq_v2_sub = index.div %l, %dq_v2_c8 : index
     %dq_v2_blk = index.madd %col, %dq_v2_c4, %dq_v2_sub : index
-    %dq_v2_qi = vector.load %vals[%t2, %col, %l, 0] : view<1048576x2x32x4xi8> -> vector<4xi8>
+    %dq_v2_qi = vector.load %pg_vals_2[%pg_v2_s, %col, %l, 0] : view<32x2x32x4xi8> -> vector<4xi8>
     %dq_v2_qf = vector.sitofp %dq_v2_qi : vector<4xi8> to vector<4xf32>
-    %dq_v2_sh = view.load %vals_s[%t2, %dq_v2_blk] : view<1048576x8xf16> -> f16
+    %dq_v2_sh = view.load %pg_vals_s2[%pg_v2_s, %dq_v2_blk] : view<32x8xf16> -> f16
     %dq_v2_sf = scalar.extf %dq_v2_sh : f16 to f32
     %dq_v2_sv = vector.splat %dq_v2_sf : vector<4xf32>
     %v2 = vector.mulf %dq_v2_qf, %dq_v2_sv : vector<4xf32>
     %val2 = scf.select %ok2, %v2, %zeros : vector<4xf32>
+    %pg_v3_o, %pg_v3_s = func.call @dsa_page_slot(%row_origins, %r_row, %t3, %pg_zero) : (buffer, index, index, offset) -> (offset, index)
+    %pg_vq3_o = index.add %pg_v3_o, %pg_vq_d : offset
+    %pg_vs3_o = index.add %pg_v3_o, %pg_vs_d : offset
+    %pg_vals_3 = buffer.view %buf_vals[%pg_vq3_o] : buffer -> view<32x2x32x4xi8>
+    %pg_vals_s3 = buffer.view %buf_vals[%pg_vs3_o] : buffer -> view<32x8xf16>
     %dq_v3_c4 = index.constant 4 : index
     %dq_v3_c8 = index.constant 8 : index
     %dq_v3_sub = index.div %l, %dq_v3_c8 : index
     %dq_v3_blk = index.madd %col, %dq_v3_c4, %dq_v3_sub : index
-    %dq_v3_qi = vector.load %vals[%t3, %col, %l, 0] : view<1048576x2x32x4xi8> -> vector<4xi8>
+    %dq_v3_qi = vector.load %pg_vals_3[%pg_v3_s, %col, %l, 0] : view<32x2x32x4xi8> -> vector<4xi8>
     %dq_v3_qf = vector.sitofp %dq_v3_qi : vector<4xi8> to vector<4xf32>
-    %dq_v3_sh = view.load %vals_s[%t3, %dq_v3_blk] : view<1048576x8xf16> -> f16
+    %dq_v3_sh = view.load %pg_vals_s3[%pg_v3_s, %dq_v3_blk] : view<32x8xf16> -> f16
     %dq_v3_sf = scalar.extf %dq_v3_sh : f16 to f32
     %dq_v3_sv = vector.splat %dq_v3_sf : vector<4xf32>
     %v3 = vector.mulf %dq_v3_qf, %dq_v3_sv : vector<4xf32>
@@ -152393,9 +152495,6 @@ command.def public @llm_mtp_propose() launch(%r0: buffer, %r1: buffer, %r2: buff
   %p_c2 = index.constant 2 : index
   %p_is1 = index.cmp ule, %p_spans, %p_c1 : index
   scf.if %p_is1 {
-  %p1_k_off = index.constant 12288 : offset
-  %p1_v_off = index.constant 285224960 : offset
-  %p1_ic_off = index.constant 570437632 : offset
   %p1_pos_b = index.constant 4 : offset
   %p1_pos = buffer.alloca<global> align(256) %p1_pos_b : buffer
   %p1_row_b = index.constant 4 : offset
@@ -152507,13 +152606,13 @@ command.def public @llm_mtp_propose() launch(%r0: buffer, %r1: buffer, %r2: buff
   kernel.launch @dsa1_proj_q_g(%p1_qin, %iw2, %p1_iq, %p1_nm) : (buffer, view<3145728xi8>, buffer, buffer)
   kernel.launch @dsa1_proj_k_g(%p1_d6, %iw3, %p1_dk, %p1_nm) : (buffer, view<786432xi8>, buffer, buffer)
   kernel.launch @dsa1_proj_weights(%p1_d6, %iw4, %p1_iw) : (buffer, view<24576xi8>, buffer)
-  kernel.launch @dsa1_carry_proj_knorm_r_g(%p1_dk, %iw5, %iw6, %carry, %p1_pos, %metadata, %p1_ic_off, %p1_nm) : (buffer, view<256xi8>, view<256xi8>, buffer, buffer, buffer, offset, buffer)
-  kernel.launch @dsa1_carry_score_r_g(%p1_pos, %p1_iq, %p1_iw, %carry, %p1_isc, %metadata, %p1_ic_off, %p1_nm) : (buffer, buffer, buffer, buffer, buffer, buffer, offset, buffer)
+  kernel.launch @dsa1_carry_proj_knorm_r_g(%origins, %p1_dk, %iw5, %iw6, %arena, %p1_pos, %metadata, %p1_nm) : (buffer, buffer, view<256xi8>, view<256xi8>, buffer, buffer, buffer, buffer)
+  kernel.launch @dsa1_carry_score_r_g(%origins, %p1_pos, %p1_iq, %p1_iw, %arena, %p1_isc, %metadata, %p1_nm) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @dsa1_select_k(%p1_pos, %p1_isc, %p1_idx) : (buffer, buffer, buffer)
-  kernel.launch @dsa1_carry_append_r_g(%p1_pos, %p1_d14, %p1_d15, %carry, %carry, %metadata, %p1_k_off, %p1_v_off, %p1_nm) : (buffer, buffer, buffer, buffer, buffer, buffer, offset, offset, buffer)
-  kernel.launch @dsa1_carry_scores_r_g(%p1_pos, %p1_d13, %carry, %p1_idx, %p1_asc, %metadata, %p1_k_off, %p1_nm) : (buffer, buffer, buffer, buffer, buffer, buffer, offset, buffer)
+  kernel.launch @dsa1_carry_append_r_g(%origins, %p1_pos, %p1_d14, %p1_d15, %arena, %metadata, %p1_nm) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @dsa1_carry_scores_r_g(%origins, %p1_pos, %p1_d13, %arena, %p1_idx, %p1_asc, %metadata, %p1_nm) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @dsa1_softmax(%p1_asc, %p1_apr) : (buffer, buffer)
-  kernel.launch @dsa1_carry_value_r_g(%p1_pos, %p1_apr, %carry, %p1_idx, %p1_apa, %metadata, %p1_v_off, %p1_nm) : (buffer, buffer, buffer, buffer, buffer, buffer, offset, buffer)
+  kernel.launch @dsa1_carry_value_r_g(%origins, %p1_pos, %p1_apr, %arena, %p1_idx, %p1_apa, %metadata, %p1_nm) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @dsa1_merge(%p1_apa, %p1_d20) : (buffer, buffer)
   kernel.launch @q4_linear_3072x4096_g(%p1_d20, %mtp1, %p1_d7, %p1_nm) : (buffer, view<7077888xi8>, buffer, buffer)
   kernel.launch @mtp_add(%p1_d4, %p1_d7, %p1_d5) : (buffer, buffer, buffer)
@@ -152542,9 +152641,6 @@ command.def public @llm_mtp_propose() launch(%r0: buffer, %r1: buffer, %r2: buff
   } else {
     %p_is2 = index.cmp ule, %p_spans, %p_c2 : index
     scf.if %p_is2 {
-  %p2_k_off = index.constant 12288 : offset
-  %p2_v_off = index.constant 285224960 : offset
-  %p2_ic_off = index.constant 570437632 : offset
   %p2_pos_b = index.constant 8 : offset
   %p2_pos = buffer.alloca<global> align(256) %p2_pos_b : buffer
   %p2_row_b = index.constant 8 : offset
@@ -152646,13 +152742,13 @@ command.def public @llm_mtp_propose() launch(%r0: buffer, %r1: buffer, %r2: buff
   kernel.launch @v2_fuse_dsa(%p2_d6, %mtp2, %p2_d13, %p2_d6, %mtp0, %p2_d14, %p2_d6, %mtp3, %p2_d15) : (buffer, view<7077888xi8>, buffer, buffer, view<442368xi8>, buffer, buffer, view<442368xi8>, buffer)
   kernel.launch @dsa2_proj_qnorm(%p2_d6, %iw0, %iw1, %p2_qin) : (buffer, view<6144xi8>, view<6144xi8>, buffer)
   kernel.launch @v2_fuse_index(%p2_qin, %iw2, %p2_iq, %p2_d6, %iw3, %p2_dk, %p2_d6, %iw4, %p2_iw) : (buffer, view<3145728xi8>, buffer, buffer, view<786432xi8>, buffer, buffer, view<24576xi8>, buffer)
-  kernel.launch @dsa2_carry_proj_knorm(%p2_dk, %iw5, %iw6, %carry, %p2_ic_off, %p2_pos, %p2_row) : (buffer, view<256xi8>, view<256xi8>, buffer, offset, buffer, buffer)
-  kernel.launch @dsa2_carry_score(%p2_pos, %p2_row, %p2_iq, %p2_iw, %carry, %p2_ic_off, %p2_isc) : (buffer, buffer, buffer, buffer, buffer, offset, buffer)
+  kernel.launch @dsa2_carry_proj_knorm(%origins, %p2_dk, %iw5, %iw6, %arena, %p2_pos, %p2_row) : (buffer, buffer, view<256xi8>, view<256xi8>, buffer, buffer, buffer)
+  kernel.launch @dsa2_carry_score(%origins, %p2_pos, %p2_row, %p2_iq, %p2_iw, %arena, %p2_isc) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @dsa2_select_k(%p2_pos, %p2_isc, %p2_idx) : (buffer, buffer, buffer)
-  kernel.launch @dsa2_carry_append(%p2_pos, %p2_row, %p2_d14, %p2_d15, %carry, %p2_k_off, %p2_v_off) : (buffer, buffer, buffer, buffer, buffer, offset, offset)
-  kernel.launch @dsa2_carry_scores(%p2_pos, %p2_d13, %carry, %p2_idx, %p2_asc, %p2_row, %p2_k_off) : (buffer, buffer, buffer, buffer, buffer, buffer, offset)
+  kernel.launch @dsa2_carry_append(%origins, %p2_pos, %p2_row, %p2_d14, %p2_d15, %arena) : (buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @dsa2_carry_scores(%origins, %p2_pos, %p2_d13, %arena, %p2_idx, %p2_asc, %p2_row) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @dsa2_softmax(%p2_asc, %p2_apr) : (buffer, buffer)
-  kernel.launch @dsa2_carry_value(%p2_pos, %p2_apr, %carry, %p2_idx, %p2_apa, %p2_row, %p2_v_off) : (buffer, buffer, buffer, buffer, buffer, buffer, offset)
+  kernel.launch @dsa2_carry_value(%origins, %p2_pos, %p2_apr, %arena, %p2_idx, %p2_apa, %p2_row) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @dsa2_merge(%p2_apa, %p2_d20) : (buffer, buffer)
   kernel.launch @v2_q4_linear_3072x4096(%p2_d20, %mtp1, %p2_d7) : (buffer, view<7077888xi8>, buffer)
   kernel.launch @mtp_add_2(%p2_d4, %p2_d7, %p2_d5) : (buffer, buffer, buffer)
@@ -152676,9 +152772,6 @@ command.def public @llm_mtp_propose() launch(%r0: buffer, %r1: buffer, %r2: buff
   kernel.launch @mtp_short_head_2(%p2_nh, %w1111, %p2_row, %carry, %p2_logits) : (buffer, view<452984832xi8>, buffer, buffer, buffer)
   kernel.launch @mtp_short_pick_2(%metadata, %p2_row, %p2_logits, %tokens, %carry) : (buffer, buffer, buffer, buffer, buffer)
     } else {
-  %p4_k_off = index.constant 12288 : offset
-  %p4_v_off = index.constant 285224960 : offset
-  %p4_ic_off = index.constant 570437632 : offset
   %p4_pos_b = index.constant 16 : offset
   %p4_pos = buffer.alloca<global> align(256) %p4_pos_b : buffer
   %p4_row_b = index.constant 16 : offset
@@ -152780,13 +152873,13 @@ command.def public @llm_mtp_propose() launch(%r0: buffer, %r1: buffer, %r2: buff
   kernel.launch @v4_fuse_dsa(%p4_d6, %mtp2, %p4_d13, %p4_d6, %mtp0, %p4_d14, %p4_d6, %mtp3, %p4_d15) : (buffer, view<7077888xi8>, buffer, buffer, view<442368xi8>, buffer, buffer, view<442368xi8>, buffer)
   kernel.launch @dsa4_proj_qnorm(%p4_d6, %iw0, %iw1, %p4_qin) : (buffer, view<6144xi8>, view<6144xi8>, buffer)
   kernel.launch @v4_fuse_index(%p4_qin, %iw2, %p4_iq, %p4_d6, %iw3, %p4_dk, %p4_d6, %iw4, %p4_iw) : (buffer, view<3145728xi8>, buffer, buffer, view<786432xi8>, buffer, buffer, view<24576xi8>, buffer)
-  kernel.launch @dsa4_carry_proj_knorm(%p4_dk, %iw5, %iw6, %carry, %p4_ic_off, %p4_pos, %p4_row) : (buffer, view<256xi8>, view<256xi8>, buffer, offset, buffer, buffer)
-  kernel.launch @dsa4_carry_score(%p4_pos, %p4_row, %p4_iq, %p4_iw, %carry, %p4_ic_off, %p4_isc) : (buffer, buffer, buffer, buffer, buffer, offset, buffer)
+  kernel.launch @dsa4_carry_proj_knorm(%origins, %p4_dk, %iw5, %iw6, %arena, %p4_pos, %p4_row) : (buffer, buffer, view<256xi8>, view<256xi8>, buffer, buffer, buffer)
+  kernel.launch @dsa4_carry_score(%origins, %p4_pos, %p4_row, %p4_iq, %p4_iw, %arena, %p4_isc) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @dsa4_select_k(%p4_pos, %p4_isc, %p4_idx) : (buffer, buffer, buffer)
-  kernel.launch @dsa4_carry_append(%p4_pos, %p4_row, %p4_d14, %p4_d15, %carry, %p4_k_off, %p4_v_off) : (buffer, buffer, buffer, buffer, buffer, offset, offset)
-  kernel.launch @dsa4_carry_scores(%p4_pos, %p4_d13, %carry, %p4_idx, %p4_asc, %p4_row, %p4_k_off) : (buffer, buffer, buffer, buffer, buffer, buffer, offset)
+  kernel.launch @dsa4_carry_append(%origins, %p4_pos, %p4_row, %p4_d14, %p4_d15, %arena) : (buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @dsa4_carry_scores(%origins, %p4_pos, %p4_d13, %arena, %p4_idx, %p4_asc, %p4_row) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @dsa4_softmax(%p4_asc, %p4_apr) : (buffer, buffer)
-  kernel.launch @dsa4_carry_value(%p4_pos, %p4_apr, %carry, %p4_idx, %p4_apa, %p4_row, %p4_v_off) : (buffer, buffer, buffer, buffer, buffer, buffer, offset)
+  kernel.launch @dsa4_carry_value(%origins, %p4_pos, %p4_apr, %arena, %p4_idx, %p4_apa, %p4_row) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @dsa4_merge(%p4_apa, %p4_d20) : (buffer, buffer)
   kernel.launch @v4_q4_linear_3072x4096(%p4_d20, %mtp1, %p4_d7) : (buffer, view<7077888xi8>, buffer)
   kernel.launch @mtp_add_4(%p4_d4, %p4_d7, %p4_d5) : (buffer, buffer, buffer)
@@ -152829,9 +152922,6 @@ command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer,
   %iw3 = command.parameter %r6, "mtp_layers.0.attention.indexer.wk.weight" : view<786432xi8>
   %iw5 = command.parameter %r6, "mtp_layers.0.attention.indexer.k_norm.weight" : view<256xi8>
   %iw6 = command.parameter %r6, "mtp_layers.0.attention.indexer.k_norm.bias" : view<256xi8>
-  %d16_off = index.constant 12288 : offset
-  %d17_off = index.constant 285224960 : offset
-  %index_cache_off = index.constant 570437632 : offset
   %width = config.get @llm.tokens : index
   %lim2 = index.constant 2 : index
   %lim4 = index.constant 4 : index
@@ -152878,8 +152968,8 @@ command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer,
   kernel.launch @draft2_q4_linear_256x3072(%wm2_d6, %mtp0_aq, %wm2_d14) : (buffer, view<442368xi8>, buffer)
   kernel.launch @draft2_q4_linear_256x3072(%wm2_d6, %mtp3_aq, %wm2_d15) : (buffer, view<442368xi8>, buffer)
   kernel.launch @draft2_dsa_proj_k(%wm2_d6, %iw3, %wm2_ri) : (buffer, view<786432xi8>, buffer)
-  kernel.launch @dsa2_carry_proj_knorm(%wm2_ri, %iw5, %iw6, %carry, %index_cache_off, %wm2_pos, %wm2_row) : (buffer, view<256xi8>, view<256xi8>, buffer, offset, buffer, buffer)
-  kernel.launch @dsa2_carry_append(%wm2_pos, %wm2_row, %wm2_d14, %wm2_d15, %carry, %d16_off, %d17_off) : (buffer, buffer, buffer, buffer, buffer, offset, offset)
+  kernel.launch @dsa2_carry_proj_knorm(%origins, %wm2_ri, %iw5, %iw6, %arena, %wm2_pos, %wm2_row) : (buffer, buffer, view<256xi8>, view<256xi8>, buffer, buffer, buffer)
+  kernel.launch @dsa2_carry_append(%origins, %wm2_pos, %wm2_row, %wm2_d14, %wm2_d15, %arena) : (buffer, buffer, buffer, buffer, buffer, buffer)
   } else {
     %is4 = index.cmp ule, %width, %lim4 : index
     scf.if %is4 {
@@ -152921,8 +153011,8 @@ command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer,
   kernel.launch @v4_q4_linear_256x3072(%wm4_d6, %mtp0_aq, %wm4_d14) : (buffer, view<442368xi8>, buffer)
   kernel.launch @v4_q4_linear_256x3072(%wm4_d6, %mtp3_aq, %wm4_d15) : (buffer, view<442368xi8>, buffer)
   kernel.launch @v4_bf16_128x3072(%wm4_d6, %iw3, %wm4_ri) : (buffer, view<786432xi8>, buffer)
-  kernel.launch @dsa4_carry_proj_knorm(%wm4_ri, %iw5, %iw6, %carry, %index_cache_off, %wm4_pos, %wm4_row) : (buffer, view<256xi8>, view<256xi8>, buffer, offset, buffer, buffer)
-  kernel.launch @dsa4_carry_append(%wm4_pos, %wm4_row, %wm4_d14, %wm4_d15, %carry, %d16_off, %d17_off) : (buffer, buffer, buffer, buffer, buffer, offset, offset)
+  kernel.launch @dsa4_carry_proj_knorm(%origins, %wm4_ri, %iw5, %iw6, %arena, %wm4_pos, %wm4_row) : (buffer, buffer, view<256xi8>, view<256xi8>, buffer, buffer, buffer)
+  kernel.launch @dsa4_carry_append(%origins, %wm4_pos, %wm4_row, %wm4_d14, %wm4_d15, %arena) : (buffer, buffer, buffer, buffer, buffer, buffer)
     } else {
       %is8 = index.cmp ule, %width, %lim8 : index
       scf.if %is8 {
@@ -152971,8 +153061,8 @@ command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer,
   kernel.launch @warm_q4_linear_256x3072_c32(%wc_d6, %mtp0_aq, %wc_pm, %wc_d14) : (buffer, view<442368xi8>, buffer, buffer)
   kernel.launch @warm_q4_linear_256x3072_c32(%wc_d6, %mtp3_aq, %wc_pm, %wc_d15) : (buffer, view<442368xi8>, buffer, buffer)
   kernel.launch @warm_bf16_128x3072_c32(%wc_d6, %iw3, %wc_pm, %wc_ri) : (buffer, view<786432xi8>, buffer, buffer)
-  kernel.launch @dsa32_carry_proj_knorm(%wc_ri, %iw5, %iw6, %carry, %index_cache_off, %wc_pos, %wc_row, %wc_pm) : (buffer, view<256xi8>, view<256xi8>, buffer, offset, buffer, buffer, buffer)
-  kernel.launch @dsa32_carry_append(%wc_pos, %wc_row, %wc_d14, %wc_d15, %carry, %d16_off, %d17_off, %wc_pm) : (buffer, buffer, buffer, buffer, buffer, offset, offset, buffer)
+  kernel.launch @dsa32_carry_proj_knorm(%origins, %wc_ri, %iw5, %iw6, %arena, %wc_pos, %wc_row, %wc_pm) : (buffer, buffer, view<256xi8>, view<256xi8>, buffer, buffer, buffer, buffer)
+  kernel.launch @dsa32_carry_append(%origins, %wc_pos, %wc_row, %wc_d14, %wc_d15, %arena, %wc_pm) : (buffer, buffer, buffer, buffer, buffer, buffer, buffer)
       } else {
         %is16 = index.cmp ule, %width, %lim16 : index
         scf.if %is16 {
@@ -153014,8 +153104,8 @@ command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer,
   %raw_index_16_bytes = index.constant 8192 : offset
   %raw_index_16 = buffer.alloca<global> align(256) %raw_index_16_bytes : buffer
   kernel.launch @dsa16_proj_k(%w16_d6, %iw3, %raw_index_16) : (buffer, view<786432xi8>, buffer)
-  kernel.launch @dsa16_carry_proj_knorm(%raw_index_16, %iw5, %iw6, %carry, %index_cache_off, %w16_positions, %w16_rows) : (buffer, view<256xi8>, view<256xi8>, buffer, offset, buffer, buffer)
-  kernel.launch @dsa16_carry_append(%w16_positions, %w16_rows, %w16_d14, %w16_d15, %carry, %d16_off, %d17_off) : (buffer, buffer, buffer, buffer, buffer, offset, offset)
+  kernel.launch @dsa16_carry_proj_knorm(%origins, %raw_index_16, %iw5, %iw6, %arena, %w16_positions, %w16_rows) : (buffer, buffer, view<256xi8>, view<256xi8>, buffer, buffer, buffer)
+  kernel.launch @dsa16_carry_append(%origins, %w16_positions, %w16_rows, %w16_d14, %w16_d15, %arena) : (buffer, buffer, buffer, buffer, buffer, buffer)
         } else {
           %is64 = index.cmp ule, %width, %lim64 : index
           scf.if %is64 {
@@ -153057,8 +153147,8 @@ command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer,
   %raw_index_64_bytes = index.constant 32768 : offset
   %raw_index_64 = buffer.alloca<global> align(256) %raw_index_64_bytes : buffer
   kernel.launch @dsa64_proj_k(%w64_d6, %iw3, %raw_index_64) : (buffer, view<786432xi8>, buffer)
-  kernel.launch @dsa64_carry_proj_knorm(%raw_index_64, %iw5, %iw6, %carry, %index_cache_off, %w64_positions, %w64_rows) : (buffer, view<256xi8>, view<256xi8>, buffer, offset, buffer, buffer)
-  kernel.launch @dsa64_carry_append(%w64_positions, %w64_rows, %w64_d14, %w64_d15, %carry, %d16_off, %d17_off) : (buffer, buffer, buffer, buffer, buffer, offset, offset)
+  kernel.launch @dsa64_carry_proj_knorm(%origins, %raw_index_64, %iw5, %iw6, %arena, %w64_positions, %w64_rows) : (buffer, buffer, view<256xi8>, view<256xi8>, buffer, buffer, buffer)
+  kernel.launch @dsa64_carry_append(%origins, %w64_positions, %w64_rows, %w64_d14, %w64_d15, %arena) : (buffer, buffer, buffer, buffer, buffer, buffer)
           } else {
   %w1024_d0_bytes = index.constant 50331648 : offset
   %w1024_d0 = buffer.alloca<global> align(256) %w1024_d0_bytes : buffer
@@ -153108,8 +153198,8 @@ command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer,
   %raw_index_4096_bytes = index.constant 2097152 : offset
   %raw_index_4096 = buffer.alloca<global> align(256) %raw_index_4096_bytes : buffer
   kernel.launch @dsa4096_warm_proj_k(%w1024_d6, %iw3, %raw_index_4096) : (buffer, view<786432xi8>, buffer)
-  kernel.launch @dsa4096_carry_proj_knorm(%raw_index_4096, %iw5, %iw6, %carry, %index_cache_off, %w1024_positions, %w1024_rows) : (buffer, view<256xi8>, view<256xi8>, buffer, offset, buffer, buffer)
-  kernel.launch @dsa4096_carry_append(%w1024_positions, %w1024_rows, %w1024_d14, %w1024_d15, %carry, %d16_off, %d17_off) : (buffer, buffer, buffer, buffer, buffer, offset, offset)
+  kernel.launch @dsa4096_carry_proj_knorm(%origins, %raw_index_4096, %iw5, %iw6, %arena, %w1024_positions, %w1024_rows) : (buffer, buffer, view<256xi8>, view<256xi8>, buffer, buffer, buffer)
+  kernel.launch @dsa4096_carry_append(%origins, %w1024_positions, %w1024_rows, %w1024_d14, %w1024_d15, %arena) : (buffer, buffer, buffer, buffer, buffer, buffer)
           }
         }
       }
