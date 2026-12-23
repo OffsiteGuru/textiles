@@ -1,4 +1,61 @@
+// In-place K-major moe_w2 startup repacking policy (0 B staging VRAM, 100% lossless).
+// Matches .experts.ALL.w2.weight (805,306,368 B) and .experts.ALL.w2.weight_scale (50,331,648 B)
+// across all 28 trunk MoE layers and mtp_layers.0.
+
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+
+// ".experts.ALL.w2.weight"
+global.rodata.def @qt_w_suf_w2_p  = bytes("2e657870657274732e414c4c2e77322e776569676874")
+// "qt_prep_w2_packed_km"
+global.rodata.def @qt_w_root_w2_p = bytes("71745f707265705f77325f7061636b65645f6b6d")
+// ".experts.ALL.w2.weight_scale"
+global.rodata.def @qt_w_suf_w2_s  = bytes("2e657870657274732e414c4c2e77322e7765696768745f7363616c65")
+// "qt_prep_w2_scales_km"
+global.rodata.def @qt_w_root_w2_s = bytes("71745f707265705f77325f7363616c65735f6b6d")
+
+func.def @qt_has_suffix(%s: buffer, %suf: buffer) -> (i1) {
+  %ls = buffer.length %s
+  %lu = buffer.length %suf
+  %ok = index.cmp uge, %ls, %lu : offset
+  %r = scf.if %ok -> (i1) {
+    %o0 = index.constant 0 : offset
+    %so = index.sub %ls, %lu : offset
+    %cmp = buffer.compare %s[%so], %suf[%o0], %lu
+    %z = scalar.constant 0 : i32
+    %eq = scalar.cmpi eq, %cmp, %z : i32
+    scf.yield %eq : i1
+  } else {
+    %no = scalar.constant false : i1
+    scf.yield %no : i1
+  }
+  func.return %r : i1
+}
+
 func.def public @prepare_weight(%key: buffer) -> (i64) {
-  %bytes = scalar.constant 0 : i64
+  %z64 = scalar.constant 0 : i64
+  %suf_p = global.load @qt_w_suf_w2_p : buffer
+  %is_p = func.call @qt_has_suffix(%key, %suf_p) : (buffer, buffer) -> (i1)
+  %bytes = scf.if %is_p -> (i64) {
+    // Omit @input and return exact byte length so runtime loads raw bytes straight into %data
+    // and executes @qt_prep_w2_packed_km(%data) in-place.
+    %sz_p = scalar.constant 805306368 : i64
+    %rt_p = global.load @qt_w_root_w2_p : buffer
+    %_st_p = func.call @stage(%rt_p, %z64) : (buffer, i64) -> (i32)
+    scf.yield %sz_p : i64
+  } else {
+    %suf_s = global.load @qt_w_suf_w2_s : buffer
+    %is_s = func.call @qt_has_suffix(%key, %suf_s) : (buffer, buffer) -> (i1)
+    %r_s = scf.if %is_s -> (i64) {
+      // Omit @input and return exact byte length so runtime loads raw bytes straight into %data
+      // and executes @qt_prep_w2_scales_km(%data) in-place.
+      %sz_s = scalar.constant 50331648 : i64
+      %rt_s = global.load @qt_w_root_w2_s : buffer
+      %_st_s = func.call @stage(%rt_s, %z64) : (buffer, i64) -> (i32)
+      scf.yield %sz_s : i64
+    } else {
+      scf.yield %z64 : i64
+    }
+    scf.yield %r_s : i64
+  }
   func.return %bytes : i64
 }
