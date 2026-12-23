@@ -1,0 +1,41 @@
+name: index
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: index
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: bash tools/check.sh
+      - run: python3 tools/build-index.py > index.json
+      - name: Publish a new release if the index changed
+        run: |
+          set -euo pipefail
+          last=$(gh release list --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("index-"))] | sort_by(.createdAt) | last | .tagName // ""')
+          if [ -n "$last" ]; then
+            gh release download "$last" --pattern index.json --output last.json
+            if cmp -s index.json last.json; then
+              echo "The index matches $last."
+              exit 0
+            fi
+          fi
+          gh release create "index-$GITHUB_SHA" index.json --target "$GITHUB_SHA" \
+            --title "Program index ${GITHUB_SHA::12}" \
+            --notes "Generated from programs/ at $GITHUB_SHA."

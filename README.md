@@ -88,6 +88,7 @@ template/                      starting files for a new program
 docs/program-guide.md          how to set up and test a program
 tools/check.sh                 the checks every pull request runs
 tools/install.py               interactive installer and Halogen launcher
+tools/build-index.py           the program index Halogen Arena reads
 ```
 
 Weights are never stored here. A package names its weights by their upstream
