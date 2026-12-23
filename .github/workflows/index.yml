@@ -27,8 +27,8 @@ jobs:
       - name: Publish a new release if the index changed
         run: |
           set -euo pipefail
-          last=$(gh release list --limit 100 --json tagName,createdAt \
-            --jq '[.[] | select(.tagName | startswith("index-"))] | sort_by(.createdAt) | last | .tagName // ""')
+          last=$(gh release list --limit 100 --json tagName,publishedAt \
+            --jq '[.[] | select(.tagName | startswith("index-"))] | sort_by(.publishedAt) | last | .tagName // ""')
           if [ -n "$last" ]; then
             gh release download "$last" --pattern index.json --output last.json
             if cmp -s index.json last.json; then
