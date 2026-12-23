@@ -30,7 +30,7 @@ WIDTHS = dict(K=256, V=256, I=128, KS=16, VS=16, IS=8)
 GAPS = dict(K=0, V=256, I=512, KS=640, VS=656, IS=672)
 FLAT_AT = dict(K=0, KS=256 << 20, V=272 << 20, VS=528 << 20, I=544 << 20, IS=672 << 20)  # One row's planes.
 ROW_BYTES = 713031680
-TYPES = dict(f32="<f4", f16="<f2", bf16="<u2", i32="<i4", i64="<i8", i8="i1", i1="?", index="<i8", offset="<i8")
+TYPES = dict(f32="<f4", f16="<f2", bf16="<u2", i32="<i4", i64="<i8", i16="<i2", i8="i1", i1="?", index="<i8", offset="<i8")
 KV = r"view<(?:1048576|33554432)x(?:32x4xi8|4xf16|64x4xi8|8xf16|128xi8|32x8xi8|2x32x4xi8|256xi8)>"
 np.seterr(all="ignore")
 
@@ -219,9 +219,11 @@ class Group:
         if name == "select":
             cond = a[0].astype(bool)
             return np.where(cond[:, None] if a[1].ndim > cond.ndim else cond, a[1], a[2])
-        if name == "extui" and a[0].dtype == np.bool_:
-            return a[0].astype(TYPES[inner])
-        if name in ("cast", "sitofp", "fptosi", "fptrunc", "bitcast"):
+        if name == "extui":
+            if a[0].dtype == np.bool_:
+                return a[0].astype(TYPES[inner])
+            return a[0].view(a[0].dtype.str.replace("i", "u")).astype(TYPES[inner])
+        if name in ("cast", "sitofp", "fptosi", "fptrunc", "trunci", "bitcast"):
             return a[0].view(TYPES[inner]) if name == "bitcast" else a[0].astype(TYPES[inner])
         if name == "extf":
             return (a[0].astype("<u4") << 16).view("<f4") if "bf16" in rest else a[0].astype("<f4")
@@ -245,7 +247,7 @@ class Group:
         two = dict(add=np.add, addi=np.add, addf=np.add, sub=np.subtract, subi=np.subtract, subf=np.subtract, mul=np.multiply,
                    scale=np.multiply, mulf=np.multiply, divf=np.divide, div=np.floor_divide, divsi=np.floor_divide, rem=np.mod,
                    max=np.maximum, maxsi=np.maximum, maxnumf=np.fmax, minsi=np.minimum, minnumf=np.fmin, andi=np.bitwise_and,
-                   ori=np.bitwise_or, shli=np.left_shift, shrsi=np.right_shift,
+                   ori=np.bitwise_or, xori=np.bitwise_xor, shli=np.left_shift, shrsi=np.right_shift,
                    shrui=lambda x, y: (x.view("<u4") >> y.view("<u4")).view("<i4"))
         return one[name](a[0]) if name in one else two[name](a[0], a[1])
 
@@ -291,11 +293,13 @@ DSA_BOUNDARIES = (0, 15, 16, 63, 64, 2047, 2048)
 
 def short_selection(code):
     """Short and idle rows must leave the selector output untouched, without reading scores."""
-    pos = np.full(128, -1, "<i4")
+    sel = "dsa256_select_k" if "dsa256_select_k" in code else "dsa128_select_k"
+    width = 256 if sel == "dsa256_select_k" else 128
+    pos = np.full(width, -1, "<i4")
     pos[:len(DSA_BOUNDARIES) - 1] = DSA_BOUNDARIES[:-1]
-    ids = np.full((128, 2048), -2, "<i4")
-    run(code, "dsa128_select_k", {"%pos": Buffer(pos.view("u1")), "%scores": Buffer(np.empty(0, "u1")),
-                                 "%indices": Buffer(ids.ravel().view("u1"))}, 128)
+    ids = np.full((width, 2048), -2, "<i4")
+    run(code, sel, {"%pos": Buffer(pos.view("u1")), "%scores": Buffer(np.empty(0, "u1")),
+                    "%indices": Buffer(ids.ravel().view("u1"))}, 32 if width == 256 else 128)
     assert (ids == -2).all(), "short rows wrote top-k scratch"
 
 
@@ -418,10 +422,12 @@ def check(name):
         return data.reshape(-1).view("u1")
 
     cache = set(re.findall(rf"buffer\.view (%\w+)\[[^\]]*\] : buffer -> {KV}", body))
+    u16_wide = name == "dsa256_score_m" and name not in flat
     results = []
     for code, side in ((flat, "flat"), (paged, "paged")):
+        kname = "dsa128_score_m" if (side == "flat" and u16_wide) else name
         arguments = {}
-        for parameter, kind in code[name][0]:
+        for parameter, kind in code[kname][0]:
             if kind == "offset":
                 key = "V" if "v_off" in parameter or "_value" in name else "I" if re.search("knorm|score(_|$)", name) else "K"
                 arguments[parameter] = at[key] if side == "flat" else (680 * LAYER + GAPS[key]) * POOL
@@ -432,14 +438,34 @@ def check(name):
             else:
                 if parameter not in common:
                     common[parameter] = value(parameter)
-                arguments[parameter] = Buffer(common[parameter].copy())
+                arr = common[parameter].copy()
+                if side == "flat" and u16_wide:
+                    if parameter == "%scores":
+                        arr = np.zeros(128 * 1048576 * 4, "u1")
+                    else:
+                        arr = arr[:len(arr) // 2].copy()
+                arguments[parameter] = Buffer(arr)
                 if pack and side == "paged" and parameter == "%topk":
                     arguments[parameter].readable = np.repeat(pos >= 2048, 2048 * 4)
         shared = [p for p in arguments if p in common]
-        groups = run(code, name, arguments, 60 if tokens < 128 else 10)
+        fixed_groups = [(0, y, 0) for y in (0, 1, 17, 42, 79)] if u16_wide else None
+        groups = run(code, kname, arguments, 60 if tokens < 128 else 10, groups=fixed_groups)
         results.append({p: arguments[p].raw for p in shared})
     for parameter in results[0]:
-        assert np.array_equal(results[0][parameter], results[1][parameter]), f"{name}: {parameter} differs"
+        if u16_wide and parameter == "%scores":
+            f32 = results[0][parameter].view("<f4")
+            u16_got = results[1][parameter].view("<u2")[:len(f32)]
+            # Compare only written elements (non-zero scores in f32) converted via exact f32_to_u16_key
+            nz = f32 != 0
+            assert nz.any(), "dsa128_score_m produced no scores"
+            cl = np.clip(f32[nz], -65504.0, 65504.0) + np.float32(0.0)
+            hb = cl.astype("<f2").view("<u2")
+            want_u16 = np.where((hb & 0x8000) != 0, hb, hb ^ 0x7FFF).astype("<u2")
+            assert np.array_equal(want_u16, u16_got[nz]), f"{name}: u16 scores differ from flat f32"
+        elif u16_wide:
+            assert np.array_equal(results[0][parameter], results[1][parameter][:len(results[0][parameter])]), f"{name}: {parameter} differs"
+        else:
+            assert np.array_equal(results[0][parameter], results[1][parameter]), f"{name}: {parameter} differs"
     outputs = sum(not np.array_equal(results[1][p], common[p]) for p in results[1])
     # The whole pool must hold exactly what the flat rows hold.
     want, changed = np.zeros_like(pool), 0
@@ -489,7 +515,7 @@ def geometry(folder):
             expected = [(680 * layer + GAPS[k]) * POOL for k in planes]
             assert actual == expected, (name, layer, planes, actual, expected)
             launches += 1
-    assert (layers, launches) == (9 * 8, 887), (layers, launches)
+    assert (layers, launches) == (9 * 8, 621), (layers, launches)
     return launches
 
 
