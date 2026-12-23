@@ -27,6 +27,12 @@ jobs:
       - name: Publish a new release if the index changed
         run: |
           set -euo pipefail
+          # A rerun of an old commit must not become the newest index.
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$tip" != "$GITHUB_SHA" ]; then
+            echo "main has moved to $tip. Its own run publishes the index."
+            exit 0
+          fi
           last=$(gh release list --limit 100 --json tagName,publishedAt \
             --jq '[.[] | select(.tagName | startswith("index-"))] | sort_by(.publishedAt) | last | .tagName // ""')
           if [ -n "$last" ]; then

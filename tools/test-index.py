@@ -52,8 +52,8 @@ class IndexTest(unittest.TestCase):
     def check(self):
         return subprocess.run(["bash", TOOLS / "check.sh", self.root], capture_output=True, text=True)
 
-    def build(self):
-        return subprocess.run(["python3", TOOLS / "build-index.py", self.root],
+    def build(self, *args):
+        return subprocess.run(["python3", TOOLS / "build-index.py", *args, self.root],
                               capture_output=True, text=True)
 
     def program(self):
@@ -97,9 +97,44 @@ class IndexTest(unittest.TestCase):
         self.save()
         self.assertIs(self.program()["reported"]["current"], False)
 
-    def test_unknown_commit_is_refused(self):
+    def test_unknown_commit_is_refused_in_a_pull_request_only(self):
         self.save(reported={"commit": "c" * 40, **REPORTED})
-        self.assertNotEqual(self.build().returncode, 0)
+        self.assertNotEqual(self.build("--strict").returncode, 0)
+        # A squash merge can drop the measured commit. The index must still publish.
+        self.assertIs(self.program()["reported"]["current"], False)
+
+    def test_refuses_values_the_arena_cannot_read(self):
+        card = json.loads((self.folder / "model.json").read_text())
+        checkpoint = card["origins"]["checkpoint"]
+        weights = self.provenance["weights"][0]
+        speeds = {"commit": self.first, **REPORTED}
+        for cards, changes in [
+                ({"origins": {"checkpoint": {**checkpoint, "revision": "main"}}}, {}),
+                ({"origins": {"checkpoint": {"repository": "org/base"}}}, {}),
+                ({"model": {"id": "alice/runner", "name": ""}}, {}),
+                ({}, {"authors": [{"github": "Alice Smith"}]}),
+                ({}, {"weights": [{**weights, "repository": "https://example.com/a"}]}),
+                ({}, {"reported": {**speeds, "date": "2026-02-30"}}),
+                ({}, {"reported": {**speeds, "method": "two\nlines"}}),
+                ({}, {"reported": {**speeds, "prefill": {"prompt_tokens": 16384.0, "tokens_per_s": 1}}})]:
+            with self.subTest(cards=cards, changes=changes):
+                self.write("model.json", {**card, **cards})
+                original = dict(self.provenance)
+                self.save(**changes)
+                result = self.build()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("alice/runner", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.provenance = original
+
+    def test_accepts_programs_without_text_presets_or_extra_weight_fields(self):
+        card = json.loads((self.folder / "model.json").read_text())
+        self.write("model.json", {**card, "origins": None, "presets": {"image": {"service": "image"}}})
+        self.save(weights=[{**self.provenance["weights"][0], "note": "packed"}])
+        row = self.program()
+        self.assertIsNone(row["max_sessions"])
+        self.assertIsNone(row["checkpoint"])
+        self.assertEqual(set(row["weights"][0]), {"repository", "revision", "license"})
 
     def test_check_refuses_bad_fields(self):
         good = {"commit": self.first, **REPORTED}

@@ -83,7 +83,8 @@ Every program folder carries one. The checks read it.
 ```
 
   `decode` is one stream. `decode_many` is the total for all streams. Commit
-  the program first, measure it, then add the speeds in a later commit. When
+  the program first, measure it, then add the speeds in a later commit. Merge
+  with a merge commit, so that the measured commit stays in `main`. When
   the program changes, the Arena marks them "Older version". Changes to
   `README.md` and `provenance.json` do not count.
 
