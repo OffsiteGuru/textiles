@@ -1,4 +1,4 @@
-"""Exercise the 6-gram and 4-gram proposal kernels without weights or a GPU."""
+"""Exercise the 6-gram proposal kernels without weights or a GPU."""
 from pathlib import Path
 import runpy
 
@@ -28,19 +28,19 @@ def check(kv, code, lanes, history, anchor, continuation):
         expected[:, :len(draft)] = np.array(draft) + 100 * np.arange(lanes)[:, None]
         np.testing.assert_array_equal(tokens, expected)
     else:
-        np.testing.assert_array_equal(need, 5 if lanes == 1 else 1)
+        np.testing.assert_array_equal(need, 3 if lanes == 1 else 1)
 
 
 if __name__ == "__main__":
     kv = runpy.run_path(str(Path(__file__).with_name("test-nemochonk-paged-kv.py")))
     code = kv["functions"]((kv["ROOT"] / kv["PROGRAM"] / "llm.loom").read_text())
     for lanes in (1, 2, 4):
-        # ABABA + B matches ABAB with one continuation. Four history tokens
-        # cannot provide both a 4-gram and a continuation.
-        check(kv, code, lanes, [3, 4, 3, 4, 3], 4, [3])
-        check(kv, code, lanes, [3, 3, 3, 3], 3, [])
-        check(kv, code, lanes, [3, 4, 3, 4, 3], 5, [])
-        check(kv, code, lanes, [3, 4, 5, 6, 8, 9, 10, 11, 3, 4, 5], 6, [8, 9, 10])
-        # The older 6-gram beats a more recent 4-gram.
+        # Fewer than 7 history tokens (or a 4-gram-only match) falls through to MTP.
+        check(kv, code, lanes, [3, 4, 3, 4, 3], 4, [])
+        check(kv, code, lanes, [1, 2, 3, 4, 5, 6], 6, [])
+        check(kv, code, lanes, [3, 4, 5, 6, 8, 9, 10, 11, 3, 4, 5], 6, [])
+        # A 6-gram match drafts up to width - 1 continuation tokens and skips MTP.
         check(kv, code, lanes, [7, 8, 3, 4, 5, 6, 9, 3, 4, 5, 6, 10, 7, 8, 3, 4, 5], 6, [9, 3, 4, 5, 6, 10, 7])
-    print("OK: 4-gram minimum, misses, draft cap and 6-gram precedence for 1, 2 and 4 lanes")
+        # Most recent 6-gram match wins.
+        check(kv, code, lanes, [1, 2, 3, 4, 5, 6, 99, 1, 2, 3, 4, 5, 6, 42, 43, 1, 2, 3, 4, 5], 6, [42, 43, 1, 2, 3, 4, 5])
+    print("OK: 6-gram minimum, misses, draft cap and most-recent match for 1, 2 and 4 lanes")
