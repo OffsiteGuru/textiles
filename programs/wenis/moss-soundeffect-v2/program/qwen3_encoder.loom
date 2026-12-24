@@ -1,0 +1,502 @@
+amdgpu.target<gfx11-generic> @tensor_projection_tiled_rdna3
+amdgpu.target<gfx11-generic> @tensor_expanded_attention_rdna3
+amdgpu.target<gfx11-generic> @qwen3_wave32 {subgroup_size = 32}
+amdgpu.target<gfx11-generic> @qwen3_wave64 {subgroup_size = 64}
+
+template.decl @embedding.lookup_bf16(%vocabulary: index, %width: index, %token_id: i32, %channel: index, %weight: buffer) -> (bf16)
+template.decl @projection.linear_tiled_bf16(%rows: index, %inputs: index, %outputs: index, %row_tile_group_size: index, %output_layout: encoding<layout>, %input: buffer, %weight: buffer, %output: buffer)
+template.decl @normalization.scaled_rows_bf16(%rows: index, %width: index, %threads: index, %epsilon: f32, %input: buffer, %weight: buffer, %output: buffer)
+template.decl @attention.normalize_half_rotary_bf16(%tokens: index, %heads: index, %width: index, %epsilon: f32, %input: buffer, %weight: buffer, %cosine: buffer, %sine: buffer, %output: buffer)
+template.decl @attention.expanded_masked_gqa_128_bf16(%tokens: index, %query_heads: index, %key_value_heads: index, %causal: i1, %value_layout: encoding<layout>, %query: buffer, %key: buffer, %value: buffer, %mask: buffer) -> (vector<8xbf16>)
+template.decl @attention.store_128_bf16(%tokens: index, %heads: index, %values: vector<8xbf16>, %output: buffer)
+template.decl @activation.silu_bf16(%value: bf16) -> (bf16)
+
+kernel.def target(@qwen3_wave32) @qwen3_rope_tables() {
+  %rows = index.constant 512 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%cosine: buffer, %sine: buffer) {
+  %origin = index.constant 0 : offset
+  %half = index.constant 64 : index
+  %pos = kernel.workgroup.id<x> : index
+  %j = kernel.workitem.id<x> : index
+  %j_right = index.add %j, %half : index
+  %j_i32 = index.cast %j : index to i32
+  %j_f32 = scalar.uitofp %j_i32 : i32 to f32
+  %half_f32 = scalar.constant 64.0 : f32
+  %neg_log_theta = scalar.constant -13.815510557964274 : f32
+  %ratio = scalar.divf %j_f32, %half_f32 : f32
+  %exponent = scalar.mulf %neg_log_theta, %ratio : f32
+  %inv_freq = scalar.expf<afn> %exponent : f32
+  %pos_i32 = index.cast %pos : index to i32
+  %pos_f32 = scalar.uitofp %pos_i32 : i32 to f32
+  %angle = scalar.mulf %pos_f32, %inv_freq : f32
+  %c_f32 = scalar.cosf<afn> %angle : f32
+  %s_f32 = scalar.sinf<afn> %angle : f32
+  %c_bf16 = scalar.fptrunc %c_f32 : f32 to bf16
+  %s_bf16 = scalar.fptrunc %s_f32 : f32 to bf16
+  %cos_view = buffer.view %cosine[%origin] : buffer -> view<512x128xbf16>
+  %sin_view = buffer.view %sine[%origin] : buffer -> view<512x128xbf16>
+  view.store %c_bf16, %cos_view[%pos, %j] : bf16, view<512x128xbf16>
+  view.store %c_bf16, %cos_view[%pos, %j_right] : bf16, view<512x128xbf16>
+  view.store %s_bf16, %sin_view[%pos, %j] : bf16, view<512x128xbf16>
+  view.store %s_bf16, %sin_view[%pos, %j_right] : bf16, view<512x128xbf16>
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_embedding() {
+  %rows = index.constant 512 : index
+  %cols = index.constant 8 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %cols, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%token_ids: buffer, %weight: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %vocab = index.constant 151936 : index
+  %width = index.constant 2048 : index
+  %threads = index.constant 256 : index
+  %row = kernel.workgroup.id<x> : index
+  %group = kernel.workgroup.id<y> : index
+  %lane = kernel.workitem.id<x> : index
+  %channel = index.madd %group, %threads, %lane : index
+  %ids = buffer.view %token_ids[%origin] : buffer -> view<512xi32>
+  %out_view = buffer.view %output[%origin] : buffer -> view<512x2048xbf16>
+  %id = view.load %ids[%row] : view<512xi32> -> i32
+  %val = template.apply<@embedding.lookup_bf16>(%vocab, %width, %id, %channel, %weight) : (index, index, i32, index, buffer) -> (bf16)
+  view.store %val, %out_view[%row, %channel] : bf16, view<512x2048xbf16>
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_rms_norm() {
+  %rows = index.constant 512 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%input: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.constant 512 : index
+  %width = index.constant 2048 : index
+  %threads = index.constant 256 : index
+  %eps = scalar.constant 9.9999999999999995e-07 : f32
+  template.apply<@normalization.scaled_rows_bf16>(%rows, %width, %threads, %eps, %input, %weight, %output) : (index, index, index, f32, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_linear_2048_2048() {
+  %row_tiles = index.constant 8 : index
+  %out_tiles = index.constant 32 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%row_tiles, %out_tiles, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%input: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.constant 512 : index
+  %inputs = index.constant 2048 : index
+  %outputs = index.constant 2048 : index
+  %group = index.constant 4 : index
+  %layout = encoding.layout.dense : encoding<layout>
+  template.apply<@projection.linear_tiled_bf16>(%rows, %inputs, %outputs, %group, %layout, %input, %weight, %output) : (index, index, index, index, encoding<layout>, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_linear_2048_1024() {
+  %row_tiles = index.constant 8 : index
+  %out_tiles = index.constant 16 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%row_tiles, %out_tiles, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%input: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.constant 512 : index
+  %inputs = index.constant 2048 : index
+  %outputs = index.constant 1024 : index
+  %group = index.constant 4 : index
+  %layout = encoding.layout.dense : encoding<layout>
+  template.apply<@projection.linear_tiled_bf16>(%rows, %inputs, %outputs, %group, %layout, %input, %weight, %output) : (index, index, index, index, encoding<layout>, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_linear_2048_6144() {
+  %row_tiles = index.constant 8 : index
+  %out_tiles = index.constant 96 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%row_tiles, %out_tiles, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%input: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.constant 512 : index
+  %inputs = index.constant 2048 : index
+  %outputs = index.constant 6144 : index
+  %group = index.constant 4 : index
+  %layout = encoding.layout.dense : encoding<layout>
+  template.apply<@projection.linear_tiled_bf16>(%rows, %inputs, %outputs, %group, %layout, %input, %weight, %output) : (index, index, index, index, encoding<layout>, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_linear_6144_2048() {
+  %row_tiles = index.constant 8 : index
+  %out_tiles = index.constant 32 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%row_tiles, %out_tiles, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%input: buffer, %weight: buffer, %output: buffer) {
+  %rows = index.constant 512 : index
+  %inputs = index.constant 6144 : index
+  %outputs = index.constant 2048 : index
+  %group = index.constant 4 : index
+  %layout = encoding.layout.dense : encoding<layout>
+  template.apply<@projection.linear_tiled_bf16>(%rows, %inputs, %outputs, %group, %layout, %input, %weight, %output) : (index, index, index, index, encoding<layout>, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_q_rotary() {
+  %rows = index.constant 8192 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%input: buffer, %weight: buffer, %cosine: buffer, %sine: buffer, %output: buffer) {
+  %tokens = index.constant 512 : index
+  %heads = index.constant 16 : index
+  %width = index.constant 128 : index
+  %eps = scalar.constant 9.9999999999999995e-07 : f32
+  template.apply<@attention.normalize_half_rotary_bf16>(%tokens, %heads, %width, %eps, %input, %weight, %cosine, %sine, %output) : (index, index, index, f32, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_k_rotary() {
+  %rows = index.constant 4096 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%input: buffer, %weight: buffer, %cosine: buffer, %sine: buffer, %output: buffer) {
+  %tokens = index.constant 512 : index
+  %heads = index.constant 8 : index
+  %width = index.constant 128 : index
+  %eps = scalar.constant 9.9999999999999995e-07 : f32
+  template.apply<@attention.normalize_half_rotary_bf16>(%tokens, %heads, %width, %eps, %input, %weight, %cosine, %sine, %output) : (index, index, index, f32, buffer, buffer, buffer, buffer, buffer)
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave64) @qwen3_attention() {
+  %groups = index.constant 32 : index
+  %heads = index.constant 16 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %heads, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%query: buffer, %key: buffer, %value: buffer, %mask: buffer, %output: buffer) {
+  %tokens = index.constant 512 : index
+  %q_heads = index.constant 16 : index
+  %kv_heads = index.constant 8 : index
+  %causal = scalar.constant true : i1
+  %layout = encoding.layout.dense : encoding<layout>
+  %res = template.apply<@attention.expanded_masked_gqa_128_bf16>(%tokens, %q_heads, %kv_heads, %causal, %layout, %query, %key, %value, %mask) : (index, index, index, i1, encoding<layout>, buffer, buffer, buffer, buffer) -> (vector<8xbf16>)
+  template.apply<@attention.store_128_bf16>(%tokens, %q_heads, %res, %output) : (index, index, vector<8xbf16>, buffer)
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_residual() {
+  %groups = index.constant 4096 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%input: buffer, %update: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %threads = index.constant 256 : index
+  %g = kernel.workgroup.id<x> : index
+  %l = kernel.workitem.id<x> : index
+  %idx = index.madd %g, %threads, %l : index
+  %a_view = buffer.view %input[%origin] : buffer -> view<1048576xbf16>
+  %b_view = buffer.view %update[%origin] : buffer -> view<1048576xbf16>
+  %o_view = buffer.view %output[%origin] : buffer -> view<1048576xbf16>
+  %a = view.load %a_view[%idx] : view<1048576xbf16> -> bf16
+  %b = view.load %b_view[%idx] : view<1048576xbf16> -> bf16
+  %af = scalar.extf %a : bf16 to f32
+  %bf = scalar.extf %b : bf16 to f32
+  %sum = scalar.addf %af, %bf : f32
+  %out = scalar.fptrunc %sum : f32 to bf16
+  view.store %out, %o_view[%idx] : bf16, view<1048576xbf16>
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_swiglu() {
+  %groups = index.constant 12288 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%gate: buffer, %up: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %threads = index.constant 256 : index
+  %g = kernel.workgroup.id<x> : index
+  %l = kernel.workitem.id<x> : index
+  %idx = index.madd %g, %threads, %l : index
+  %g_view = buffer.view %gate[%origin] : buffer -> view<3145728xbf16>
+  %u_view = buffer.view %up[%origin] : buffer -> view<3145728xbf16>
+  %o_view = buffer.view %output[%origin] : buffer -> view<3145728xbf16>
+  %gv = view.load %g_view[%idx] : view<3145728xbf16> -> bf16
+  %uv = view.load %u_view[%idx] : view<3145728xbf16> -> bf16
+  %act = template.apply<@activation.silu_bf16>(%gv) : (bf16) -> (bf16)
+  %af = scalar.extf %act : bf16 to f32
+  %uf = scalar.extf %uv : bf16 to f32
+  %prod = scalar.mulf %af, %uf : f32
+  %out = scalar.fptrunc %prod : f32 to bf16
+  view.store %out, %o_view[%idx] : bf16, view<3145728xbf16>
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_mask_zero() {
+  %rows = index.constant 512 : index
+  %cols = index.constant 8 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %cols, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%data: buffer, %mask: buffer) {
+  %origin = index.constant 0 : offset
+  %threads = index.constant 256 : index
+  %row = kernel.workgroup.id<x> : index
+  %group = kernel.workgroup.id<y> : index
+  %lane = kernel.workitem.id<x> : index
+  %col = index.madd %group, %threads, %lane : index
+  %m_view = buffer.view %mask[%origin] : buffer -> view<512xi8>
+  %m = view.load %m_view[%row] : view<512xi8> -> i8
+  %z8 = scalar.constant 0 : i8
+  %is_pad = scalar.cmpi eq, %m, %z8 : i8
+  scf.if %is_pad {
+    %d_view = buffer.view %data[%origin] : buffer -> view<512x2048xbf16>
+    %zbf = scalar.constant 0.0 : bf16
+    view.store %zbf, %d_view[%row, %col] : bf16, view<512x2048xbf16>
+  }
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_bf16_to_f32() {
+  %groups = index.constant 4096 : index
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %threads = index.constant 256 : index
+  %g = kernel.workgroup.id<x> : index
+  %l = kernel.workitem.id<x> : index
+  %idx = index.madd %g, %threads, %l : index
+  %in_view = buffer.view %input[%origin] : buffer -> view<1048576xbf16>
+  %out_view = buffer.view %output[%origin] : buffer -> view<1048576xf32>
+  %v = view.load %in_view[%idx] : view<1048576xbf16> -> bf16
+  %f = scalar.extf %v : bf16 to f32
+  view.store %f, %out_view[%idx] : f32, view<1048576xf32>
+  kernel.return
+}
+
+command.def public @qwen3_encode_hidden() launch(%weights: buffer, %token_ids: buffer, %mask: buffer, %out_bf16: buffer) {
+  %rope_bytes = index.constant 131072 : offset
+  %hidden_bytes = index.constant 2097152 : offset
+  %kv_bytes = index.constant 1048576 : offset
+  %ffn_bytes = index.constant 6291456 : offset
+  %cosine = buffer.alloca<global> align(256) %rope_bytes : buffer
+  %sine = buffer.alloca<global> align(256) %rope_bytes : buffer
+  %hidden = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %norm_buf = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %q = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %k = buffer.alloca<global> align(256) %kv_bytes : buffer
+  %v = buffer.alloca<global> align(256) %kv_bytes : buffer
+  %ctx = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %proj_out = buffer.alloca<global> align(256) %hidden_bytes : buffer
+  %gate = buffer.alloca<global> align(256) %ffn_bytes : buffer
+  %up = buffer.alloca<global> align(256) %ffn_bytes : buffer
+
+  %w_embed = command.parameter %weights, "model.embed_tokens.weight" : view<151936x2048xbf16>
+  command.concurrent {
+    kernel.launch @qwen3_rope_tables(%cosine, %sine) : (buffer, buffer)
+    kernel.launch @qwen3_embedding(%token_ids, %w_embed, %hidden) : (buffer, view<151936x2048xbf16>, buffer)
+  }
+
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %layers = index.constant 28 : index
+  scf.for %layer = [%c0 to %layers step %c1] unroll {
+    %w_ln1 = command.parameter %weights, "model.layers.{}.input_layernorm.weight"[%layer] : view<2048xbf16>
+    %w_q = command.parameter %weights, "model.layers.{}.self_attn.q_proj.weight"[%layer] : view<2048x2048xbf16>
+    %w_k = command.parameter %weights, "model.layers.{}.self_attn.k_proj.weight"[%layer] : view<1024x2048xbf16>
+    %w_v = command.parameter %weights, "model.layers.{}.self_attn.v_proj.weight"[%layer] : view<1024x2048xbf16>
+    %w_qn = command.parameter %weights, "model.layers.{}.self_attn.q_norm.weight"[%layer] : view<128xbf16>
+    %w_kn = command.parameter %weights, "model.layers.{}.self_attn.k_norm.weight"[%layer] : view<128xbf16>
+    %w_o = command.parameter %weights, "model.layers.{}.self_attn.o_proj.weight"[%layer] : view<2048x2048xbf16>
+    %w_ln2 = command.parameter %weights, "model.layers.{}.post_attention_layernorm.weight"[%layer] : view<2048xbf16>
+    %w_gate = command.parameter %weights, "model.layers.{}.mlp.gate_proj.weight"[%layer] : view<6144x2048xbf16>
+    %w_up = command.parameter %weights, "model.layers.{}.mlp.up_proj.weight"[%layer] : view<6144x2048xbf16>
+    %w_down = command.parameter %weights, "model.layers.{}.mlp.down_proj.weight"[%layer] : view<2048x6144xbf16>
+
+    kernel.launch @qwen3_rms_norm(%hidden, %w_ln1, %norm_buf) : (buffer, view<2048xbf16>, buffer)
+    command.concurrent {
+      command.serial {
+        kernel.launch @qwen3_linear_2048_2048(%norm_buf, %w_q, %q) : (buffer, view<2048x2048xbf16>, buffer)
+        kernel.launch @qwen3_q_rotary(%q, %w_qn, %cosine, %sine, %q) : (buffer, view<128xbf16>, buffer, buffer, buffer)
+      }
+      command.serial {
+        kernel.launch @qwen3_linear_2048_1024(%norm_buf, %w_k, %k) : (buffer, view<1024x2048xbf16>, buffer)
+        kernel.launch @qwen3_k_rotary(%k, %w_kn, %cosine, %sine, %k) : (buffer, view<128xbf16>, buffer, buffer, buffer)
+      }
+      kernel.launch @qwen3_linear_2048_1024(%norm_buf, %w_v, %v) : (buffer, view<1024x2048xbf16>, buffer)
+    }
+    kernel.launch @qwen3_attention(%q, %k, %v, %mask, %ctx) : (buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @qwen3_linear_2048_2048(%ctx, %w_o, %proj_out) : (buffer, view<2048x2048xbf16>, buffer)
+    kernel.launch @qwen3_residual(%hidden, %proj_out, %hidden) : (buffer, buffer, buffer)
+
+    kernel.launch @qwen3_rms_norm(%hidden, %w_ln2, %norm_buf) : (buffer, view<2048xbf16>, buffer)
+    command.concurrent {
+      kernel.launch @qwen3_linear_2048_6144(%norm_buf, %w_gate, %gate) : (buffer, view<6144x2048xbf16>, buffer)
+      kernel.launch @qwen3_linear_2048_6144(%norm_buf, %w_up, %up) : (buffer, view<6144x2048xbf16>, buffer)
+    }
+    kernel.launch @qwen3_swiglu(%gate, %up, %gate) : (buffer, buffer, buffer)
+    kernel.launch @qwen3_linear_6144_2048(%gate, %w_down, %proj_out) : (buffer, view<2048x6144xbf16>, buffer)
+    kernel.launch @qwen3_residual(%hidden, %proj_out, %hidden) : (buffer, buffer, buffer)
+  }
+
+  %w_final = command.parameter %weights, "model.norm.weight" : view<2048xbf16>
+  kernel.launch @qwen3_rms_norm(%hidden, %w_final, %out_bf16) : (buffer, view<2048xbf16>, buffer)
+  kernel.launch @qwen3_mask_zero(%out_bf16, %mask) : (buffer, buffer)
+  command.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_gather_pos_req() {
+  %c1 = index.constant 1 : index
+  %th = index.constant 256 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %request: buffer, %ids_out: buffer, %mask_out: buffer) {
+  %origin = index.constant 0 : offset
+  %wi = buffer.view %work[%origin] : buffer -> view<32xi32>
+  %r32 = view.load %wi[5] : view<32xi32> -> i32
+  %r_raw = index.cast %r32 : i32 to index
+  %r_idx = index.assume %r_raw [ge(%r_raw, 0), lt(%r_raw, 4)] : index
+  %req_stride = index.constant 5152 : offset
+  %r_off = index.scale %r_idx, %req_stride : index, offset -> offset
+  %mask_rel = index.constant 2048 : offset
+  %mask_off = index.add %r_off, %mask_rel : offset
+
+  %c256 = index.constant 256 : index
+  %l0 = kernel.workitem.id<x> : index
+  %l1 = index.add %l0, %c256 : index
+  %iv = buffer.view %request[%r_off] : buffer -> view<512xi32>
+  %mv = buffer.view %request[%mask_off] : buffer -> view<512xi8>
+  %iov = buffer.view %ids_out[%origin] : buffer -> view<512xi32>
+  %mov = buffer.view %mask_out[%origin] : buffer -> view<512xi8>
+  %id0 = view.load %iv[%l0] : view<512xi32> -> i32
+  %id1 = view.load %iv[%l1] : view<512xi32> -> i32
+  %m0 = view.load %mv[%l0] : view<512xi8> -> i8
+  %m1 = view.load %mv[%l1] : view<512xi8> -> i8
+  view.store %id0, %iov[%l0] : i32, view<512xi32>
+  view.store %id1, %iov[%l1] : i32, view<512xi32>
+  view.store %m0, %mov[%l0] : i8, view<512xi8>
+  view.store %m1, %mov[%l1] : i8, view<512xi8>
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_gather_neg_req() {
+  %c1 = index.constant 1 : index
+  %th = index.constant 256 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %request: buffer, %ids_out: buffer, %mask_out: buffer) {
+  %origin = index.constant 0 : offset
+  %wi = buffer.view %work[%origin] : buffer -> view<32xi32>
+  %r32 = view.load %wi[5] : view<32xi32> -> i32
+  %r_raw = index.cast %r32 : i32 to index
+  %r_idx = index.assume %r_raw [ge(%r_raw, 0), lt(%r_raw, 4)] : index
+  %req_stride = index.constant 5152 : offset
+  %r_off = index.scale %r_idx, %req_stride : index, offset -> offset
+  %ids_rel = index.constant 2576 : offset
+  %mask_rel = index.constant 4624 : offset
+  %ids_off = index.add %r_off, %ids_rel : offset
+  %mask_off = index.add %r_off, %mask_rel : offset
+
+  %c256 = index.constant 256 : index
+  %l0 = kernel.workitem.id<x> : index
+  %l1 = index.add %l0, %c256 : index
+  %iv = buffer.view %request[%ids_off] : buffer -> view<512xi32>
+  %mv = buffer.view %request[%mask_off] : buffer -> view<512xi8>
+  %iov = buffer.view %ids_out[%origin] : buffer -> view<512xi32>
+  %mov = buffer.view %mask_out[%origin] : buffer -> view<512xi8>
+  %id0 = view.load %iv[%l0] : view<512xi32> -> i32
+  %id1 = view.load %iv[%l1] : view<512xi32> -> i32
+  %m0 = view.load %mv[%l0] : view<512xi8> -> i8
+  %m1 = view.load %mv[%l1] : view<512xi8> -> i8
+  view.store %id0, %iov[%l0] : i32, view<512xi32>
+  view.store %id1, %iov[%l1] : i32, view<512xi32>
+  view.store %m0, %mov[%l0] : i8, view<512xi8>
+  view.store %m1, %mov[%l1] : i8, view<512xi8>
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_scatter_pos_emb() {
+  %rows = index.constant 512 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %emb_in: buffer, %stream: buffer) {
+  %origin = index.constant 0 : offset
+  %wi = buffer.view %work[%origin] : buffer -> view<32xi32>
+  %r32 = view.load %wi[5] : view<32xi32> -> i32
+  %r_raw = index.cast %r32 : i32 to index
+  %r_idx = index.assume %r_raw [ge(%r_raw, 0), lt(%r_raw, 4)] : index
+  %s_stride = index.constant 209477632 : offset
+  %s_off = index.scale %r_idx, %s_stride : index, offset -> offset
+
+  %c8 = index.constant 8 : index
+  %row = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %col = index.mul %lane, %c8 : index
+  %sv = buffer.view %emb_in[%origin] : buffer -> view<512x2048xbf16>
+  %dv = buffer.view %stream[%s_off] : buffer -> view<512x2048xbf16>
+  %v = vector.load %sv[%row, %col] : view<512x2048xbf16> -> vector<8xbf16>
+  vector.store %v, %dv[%row, %col] : vector<8xbf16>, view<512x2048xbf16>
+  kernel.return
+}
+
+kernel.def target(@qwen3_wave32) @qwen3_scatter_neg_emb() {
+  %rows = index.constant 512 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %emb_in: buffer, %stream: buffer) {
+  %origin = index.constant 0 : offset
+  %wi = buffer.view %work[%origin] : buffer -> view<32xi32>
+  %r32 = view.load %wi[5] : view<32xi32> -> i32
+  %r_raw = index.cast %r32 : i32 to index
+  %r_idx = index.assume %r_raw [ge(%r_raw, 0), lt(%r_raw, 4)] : index
+  %s_stride = index.constant 209477632 : offset
+  %s_off = index.scale %r_idx, %s_stride : index, offset -> offset
+  %neg_rel = index.constant 198139904 : offset
+  %neg_off = index.add %s_off, %neg_rel : offset
+
+  %c8 = index.constant 8 : index
+  %row = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %col = index.mul %lane, %c8 : index
+  %sv = buffer.view %emb_in[%origin] : buffer -> view<512x2048xbf16>
+  %dv = buffer.view %stream[%neg_off] : buffer -> view<512x2048xbf16>
+  %v = vector.load %sv[%row, %col] : view<512x2048xbf16> -> vector<8xbf16>
+  vector.store %v, %dv[%row, %col] : vector<8xbf16>, view<512x2048xbf16>
+  kernel.return
+}
+
+command.def public @stage_encode_text() launch(%weights: buffer, %work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %ids_bytes = index.constant 2048 : offset
+  %mask_bytes = index.constant 512 : offset
+  %emb_bytes = index.constant 2097152 : offset
+  %token_ids = buffer.alloca<global> align(256) %ids_bytes : buffer
+  %mask = buffer.alloca<global> align(256) %mask_bytes : buffer
+  %emb_tmp = buffer.alloca<global> align(256) %emb_bytes : buffer
+  kernel.launch @qwen3_gather_pos_req(%work, %request, %token_ids, %mask) : (buffer, buffer, buffer, buffer)
+  command.launch @qwen3_encode_hidden(%weights, %token_ids, %mask, %emb_tmp) : (buffer, buffer, buffer, buffer)
+  kernel.launch @qwen3_scatter_pos_emb(%work, %emb_tmp, %stream) : (buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @stage_encode_neg_text() launch(%weights: buffer, %work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %ids_bytes = index.constant 2048 : offset
+  %mask_bytes = index.constant 512 : offset
+  %emb_bytes = index.constant 2097152 : offset
+  %token_ids = buffer.alloca<global> align(256) %ids_bytes : buffer
+  %mask = buffer.alloca<global> align(256) %mask_bytes : buffer
+  %emb_tmp = buffer.alloca<global> align(256) %emb_bytes : buffer
+  kernel.launch @qwen3_gather_neg_req(%work, %request, %token_ids, %mask) : (buffer, buffer, buffer, buffer)
+  command.launch @qwen3_encode_hidden(%weights, %token_ids, %mask, %emb_tmp) : (buffer, buffer, buffer, buffer)
+  kernel.launch @qwen3_scatter_neg_emb(%work, %emb_tmp, %stream) : (buffer, buffer, buffer)
+  command.return
+}

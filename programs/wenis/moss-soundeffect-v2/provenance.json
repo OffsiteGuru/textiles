@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "program": "wenis/moss-soundeffect-v2",
+  "authors": [
+    {
+      "github": "wenis"
+    }
+  ],
+  "license": "Apache-2.0",
+  "derived_from": [
+    {
+      "source": "https://github.com/ROCm/hrx-loom-library",
+      "revision": "8966651c36f2895cd53ac904e32954f9213a4c55",
+      "license": "MIT",
+      "changes": "Used unmodified BF16 tensor motifs under motif/ for the Qwen3-1.7B text encoder and Philox RNG."
+    },
+    {
+      "source": "https://github.com/OpenMOSS/MOSS-TTS",
+      "revision": "6d24d68d3cb785c9ce8b627e18e1ae83c162c7f0",
+      "license": "Apache-2.0",
+      "changes": "Architecture reference for WanAudioModel 1.3B Flow-DiT, Qwen3-1.7B text conditioning, TeaCache schedule, and 48 kHz DAC VAE decoder."
+    }
+  ],
+  "weights": [
+    {
+      "repository": "OpenMOSS-Team/MOSS-SoundEffect-v2.0",
+      "revision": "517659da401f2702565ddafda9379efc7ccfc6ab",
+      "license": "Apache-2.0"
+    }
+  ],
+  "third_party_files": [
+    {
+      "path": "ROCM-LOOM-LICENSE",
+      "source": "https://github.com/ROCm/hrx-loom-library/blob/8966651c36f2895cd53ac904e32954f9213a4c55/LICENSE",
+      "license": "MIT"
+    },
+    {
+      "path": "motif/embedding.loom",
+      "source": "https://github.com/ROCm/hrx-loom-library/blob/8966651c36f2895cd53ac904e32954f9213a4c55/motif/embedding.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "motif/linear_tiled.loom",
+      "source": "https://github.com/ROCm/hrx-loom-library/blob/8966651c36f2895cd53ac904e32954f9213a4c55/motif/linear_tiled.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "motif/rmsnorm.loom",
+      "source": "https://github.com/ROCm/hrx-loom-library/blob/8966651c36f2895cd53ac904e32954f9213a4c55/motif/rmsnorm.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "motif/rotary.loom",
+      "source": "https://github.com/ROCm/hrx-loom-library/blob/8966651c36f2895cd53ac904e32954f9213a4c55/motif/rotary.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "motif/attention_expanded.loom",
+      "source": "https://github.com/ROCm/hrx-loom-library/blob/8966651c36f2895cd53ac904e32954f9213a4c55/motif/attention_expanded.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "motif/pointwise.loom",
+      "source": "https://github.com/ROCm/hrx-loom-library/blob/8966651c36f2895cd53ac904e32954f9213a4c55/motif/pointwise.loom",
+      "license": "MIT"
+    },
+    {
+      "path": "motif/random.loom",
+      "source": "https://github.com/ROCm/hrx-loom-library/blob/8966651c36f2895cd53ac904e32954f9213a4c55/motif/random.loom",
+      "license": "MIT"
+    }
+  ],
+  "loom_version": "0.3.0",
+  "tested_with": "halogen-flash-server 0.24.1-rc2 (speech v1, 48 kHz mono WAV/PCM, negative_prompt, append_duration_suffix, TeaCache, B=2 GPU batching, gfx1151)"
+}

@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "model": {
+    "id": "wenis/moss-soundeffect-v2",
+    "name": "MOSS SoundEffect v2.0"
+  },
+  "origins": {
+    "checkpoint": {
+      "kind": "hf",
+      "repository": "OpenMOSS-Team/MOSS-SoundEffect-v2.0",
+      "revision": "517659da401f2702565ddafda9379efc7ccfc6ab"
+    }
+  },
+  "programs": {
+    "source": {
+      "inputs": [
+        {
+          "path": "program/prepare.loom",
+          "data": [
+            "program/weights.loom"
+          ]
+        },
+        "program/control.loom",
+        "program/service.loom"
+      ],
+      "libraries": [
+        "motif/embedding.loom",
+        "motif/linear_tiled.loom",
+        "motif/rmsnorm.loom",
+        "motif/rotary.loom",
+        "motif/attention_expanded.loom",
+        "motif/pointwise.loom",
+        "motif/random.loom",
+        "program/qwen3_encoder.loom",
+        "program/dit_kernels.loom",
+        "program/dit_batch_kernels.loom",
+        "program/dit_stages.loom",
+        "program/dac_vae.loom"
+      ]
+    }
+  },
+  "services": {
+    "speech": {
+      "kind": "speech",
+      "version": 1
+    }
+  },
+  "variants": {
+    "default": {
+      "services": {
+        "speech": {
+          "programs": [
+            "source"
+          ],
+          "tokenizers": {
+            "prompt": {
+              "path": "tokenizer.json",
+              "format": "huggingface-json"
+            }
+          },
+          "parameters": {
+            "text_encoder": {
+              "files": [
+                {
+                  "path": "weights/text_encoder/model-00001-of-00002.safetensors",
+                  "format": "safetensors"
+                }
+              ]
+            },
+            "dit": {
+              "files": [
+                {
+                  "path": "parameter/dit_bf16.safetensors",
+                  "format": "safetensors"
+                }
+              ]
+            },
+            "vae": {
+              "files": [
+                {
+                  "path": "parameter/vae_decoder_cl.safetensors",
+                  "format": "safetensors"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "presets": {
+    "default": {
+      "service": "speech",
+      "variant": "default",
+      "programs": "source",
+      "execution": {
+        "pending_requests": 8
+      }
+    }
+  }
+}

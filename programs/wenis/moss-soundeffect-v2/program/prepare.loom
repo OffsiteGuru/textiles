@@ -1,0 +1,81 @@
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+func.decl import("prepare") @source_scope(%scope: buffer) -> (i32)
+func.decl import("prepare") @parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
+
+func.def public @prepare(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer) {
+  %c0 = scalar.constant 0 : i32
+  %tag0 = scalar.constant 0 : i64
+  %tag1 = scalar.constant 1 : i64
+  %tag2 = scalar.constant 2 : i64
+  %tag3 = scalar.constant 3 : i64
+  %tag4 = scalar.constant 4 : i64
+  %tag5 = scalar.constant 5 : i64
+  %tag6 = scalar.constant 6 : i64
+  %tag7 = scalar.constant 7 : i64
+  %tag8 = scalar.constant 8 : i64
+
+  %te_scope = buffer.constant utf8("text_encoder") : buffer
+  %dit_scope = buffer.constant utf8("dit") : buffer
+  %vae_scope = buffer.constant utf8("vae") : buffer
+  %te_src = func.call @source_scope(%te_scope) : (buffer) -> (i32)
+  %dit_src = func.call @source_scope(%dit_scope) : (buffer) -> (i32)
+  %vae_src = func.call @source_scope(%vae_scope) : (buffer) -> (i32)
+  %policy = buffer.constant utf8("program/weights.loom") : buffer
+
+  %root0 = buffer.constant utf8("stage_encode_text") : buffer
+  %st0 = func.call @stage(%root0, %tag0) : (buffer, i64) -> (i32)
+  func.call @parameter(%st0, %c0, %c0, %te_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %root1 = buffer.constant utf8("stage_dit_prep") : buffer
+  %st1 = func.call @stage(%root1, %tag1) : (buffer, i64) -> (i32)
+  func.call @parameter(%st1, %c0, %c0, %dit_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %root2 = buffer.constant utf8("stage_dit_step") : buffer
+  %st2 = func.call @stage(%root2, %tag2) : (buffer, i64) -> (i32)
+  func.call @parameter(%st2, %c0, %c0, %dit_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %root3 = buffer.constant utf8("stage_vae_decode") : buffer
+  %st3 = func.call @stage(%root3, %tag3) : (buffer, i64) -> (i32)
+  func.call @parameter(%st3, %c0, %c0, %vae_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %root4 = buffer.constant utf8("stage_emit_audio") : buffer
+  %st4 = func.call @stage(%root4, %tag4) : (buffer, i64) -> (i32)
+
+  %root5 = buffer.constant utf8("stage_encode_neg_text") : buffer
+  %st5 = func.call @stage(%root5, %tag5) : (buffer, i64) -> (i32)
+  func.call @parameter(%st5, %c0, %c0, %te_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %root6 = buffer.constant utf8("stage_dit_step_cached") : buffer
+  %st6 = func.call @stage(%root6, %tag6) : (buffer, i64) -> (i32)
+  func.call @parameter(%st6, %c0, %c0, %dit_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %root7 = buffer.constant utf8("stage_dit_step_b2") : buffer
+  %st7 = func.call @stage(%root7, %tag7) : (buffer, i64) -> (i32)
+  func.call @parameter(%st7, %c0, %c0, %dit_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %root8 = buffer.constant utf8("stage_dit_tc_plan") : buffer
+  %st8 = func.call @stage(%root8, %tag8) : (buffer, i64) -> (i32)
+  func.call @parameter(%st8, %c0, %c0, %dit_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %rows = scalar.constant 4 : i64
+  %batch = scalar.constant 2 : i64
+  %req_stride = scalar.constant 5152 : i64
+  %cond_bytes = scalar.constant 64 : i64
+  %stream_stride = scalar.constant 209477632 : i64
+  %work_bytes = scalar.constant 256 : i64
+  %out_bytes = scalar.constant 192000 : i64
+  %fb_bytes = scalar.constant 192000 : i64
+  %block_frames = scalar.constant 48000 : i64
+  %sr = scalar.constant 48000 : i64
+  %ch = scalar.constant 1 : i64
+
+  %tok = buffer.constant utf8("prompt") : buffer
+  %name = buffer.constant utf8("moss-soundeffect-v2") : buffer
+  %empty = buffer.constant utf8("") : buffer
+  %cond_off = index.constant 64 : offset
+  %init_cond = buffer.alloca<private> align(16) %cond_off : buffer
+  %zero_off = index.constant 0 : offset
+  %zero32 = scalar.constant 0 : i32
+  buffer.fill %zero32, %init_cond[%zero_off], %cond_off : i32
+  func.return %rows, %batch, %req_stride, %cond_bytes, %stream_stride, %work_bytes, %out_bytes, %fb_bytes, %block_frames, %sr, %ch, %tok, %name, %empty, %init_cond : i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer
+}
