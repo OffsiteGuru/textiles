@@ -66,7 +66,8 @@ Every program folder carries one. The checks read it.
   request. Do not repeat an author.
 - **reported** (optional) holds speeds you measured yourself. Halogen Arena
   shows them as "Reported by author". They never rank. Give every field;
-  only `decode_many` can be left out:
+  only `decode_many` can be left out. `weights` names the weights you
+  measured:
 
 ```json
 "reported": {
@@ -76,11 +77,23 @@ Every program folder carries one. The checks read it.
   "machine": "<processor and memory>",
   "power_limit_w": 120,
   "method": "<benchmark and settings>",
+  "weights": {
+    "variant": "<lowercase name, such as stock>",
+    "sources": [{"repository": "<org>/<model>", "revision": "<40-character commit sha>"}]
+  },
   "prefill": {"prompt_tokens": 32768, "tokens_per_s": 1000.0},
   "decode": {"tokens_per_s": 50.0},
   "decode_many": {"streams": 4, "tokens_per_s": 100.0}
 }
 ```
+
+  `variant` uses lowercase letters, digits and hyphens. `sources` lists each
+  repository and revision that the run loaded, one time each. Every source
+  must also be in the `weights` list of this file. When you change `weights`,
+  measure again or remove `reported`. Only the NemoChonk report from PR #13
+  ([`tools/legacy-report.json`](tools/legacy-report.json)) has no `weights`,
+  and only while it stays exactly as it is. Do not guess the weights of an old
+  run.
 
   `decode` is one stream. `decode_many` is the total for all streams. Commit
   the program first, measure it, then add the speeds in a later commit. Merge

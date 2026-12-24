@@ -3,7 +3,8 @@
 # Usage: bash tools/check.sh [repo root]   (default: the repo this script is in)
 set -u
 
-root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+tools="$(cd "$(dirname "$0")" && pwd)"
+root="${1:-${tools%/*}}"
 cd "$root" || exit 2
 command -v jq >/dev/null || { echo "check: jq is required" >&2; exit 2; }
 
@@ -39,8 +40,15 @@ def rate: type == "number" and . > 0;
 def count(low): type == "number" and . == floor and . >= low;
 def only(names): type == "object" and ((keys - names) | length) == 0;
 def handle: type == "string" and test("^[A-Za-z0-9-]+$");
-def reported_ok:
-  only(["commit", "date", "halogen_version", "machine", "power_limit_w", "method", "prefill", "decode", "decode_many"])
+def weights_ok($pins):
+  only(["variant", "sources"])
+  and (.variant | type == "string" and test("\\A[a-z0-9][a-z0-9-]*\\z"))
+  and (.sources | type == "array" and length > 0 and length == (unique | length)
+       and all(.[]; . as $source | any($pins[]; {repository, revision} == $source)));
+def reported_ok($pins):
+  only(["commit", "date", "halogen_version", "machine", "power_limit_w", "method", "prefill", "decode", "decode_many", "weights"])
+  and (if has("weights") then .weights | weights_ok($pins)
+       else $id == "Quat3rnion/nemochonk" and . == $legacy[0] end)
   and (.commit | type == "string" and test("^[0-9a-f]{40}$"))
   and (.date | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
   and (.halogen_version | str) and (.machine | str) and (.method | str) and (.power_limit_w | rate)
@@ -61,7 +69,8 @@ if type != "object" then "provenance.json must be a JSON object" else
    else ([.authors[]? | f("github") | strings | ascii_downcase]) as $authors | .contributors[] | f("github") |
      if handle | not then "each contributor needs a github handle"
      elif ascii_downcase as $c | $authors | index($c) then "\(.) is already an author" else empty end end),
-  (if has("reported") and ((.reported | reported_ok) | not)
+  ([.weights | arrays | .[] | objects]) as $pins |
+  (if has("reported") and ((.reported | reported_ok($pins)) | not)
    then "reported does not match the fields in CONTRIBUTING.md" else empty end),
   (if (.derived_from | type) != "array" then "derived_from must be an array (empty for original work)"
    else (.derived_from[] |
@@ -146,7 +155,7 @@ while IFS= read -r -d '' dir; do
   else
     while IFS= read -r msg; do
       [ -n "$msg" ] && fail "$prov" "$msg"
-    done < <(jq -r --arg id "$id" "$provenance_filter" "$prov")
+    done < <(jq -r --arg id "$id" --slurpfile legacy "$tools/legacy-report.json" "$provenance_filter" "$prov")
     while IFS= read -r p; do
       case "$p" in
         /*|..|../*|*/../*|*/..) fail "$prov" "third_party_files path \"$p\" must stay inside the folder" ;;

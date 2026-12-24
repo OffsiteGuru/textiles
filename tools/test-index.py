@@ -11,6 +11,16 @@ REPORTED = {
     "power_limit_w": 120, "method": "BetterBench quick",
     "prefill": {"prompt_tokens": 16384, "tokens_per_s": 2468.4},
     "decode": {"tokens_per_s": 105.0},
+    "weights": {"variant": "stock", "sources": [{"repository": "alice/packed", "revision": "a" * 40}]},
+}
+# The one report that predates weight pins (textiles PR #13).
+LEGACY = {
+    "commit": "0146e246a31e1b967b9b9c19e0cfdbee5c52feb5", "date": "2026-12-23",
+    "halogen_version": "0.23.12", "machine": "Ryzen AI Max+ 395, 128 GB", "power_limit_w": 120,
+    "method": "BetterBench v26.12.2.2 --quick, temperature 0.7 (textiles PR #13)",
+    "prefill": {"prompt_tokens": 16384, "tokens_per_s": 2468.4},
+    "decode": {"tokens_per_s": 105.0},
+    "decode_many": {"streams": 4, "tokens_per_s": 160.6},
 }
 
 
@@ -135,6 +145,58 @@ class IndexTest(unittest.TestCase):
         self.assertIsNone(row["max_sessions"])
         self.assertIsNone(row["checkpoint"])
         self.assertEqual(set(row["weights"][0]), {"repository", "revision", "license"})
+
+    def test_index_keeps_the_measured_weights(self):
+        self.save(reported={"commit": self.first, **REPORTED})
+        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+        self.assertEqual(self.program()["reported"]["weights"], REPORTED["weights"])
+
+    def test_speeds_need_pinned_weights(self):
+        good = {"commit": self.first, **REPORTED}
+        pin = REPORTED["weights"]["sources"][0]
+        bad = [None, [], {}, {"variant": "stock"}, {"sources": [pin]}]
+        bad += [{"variant": "stock", "sources": sources} for sources in (
+            [], pin, [pin, pin], ["alice/packed"], [{**pin, "license": "MIT"}],
+            [{"repository": pin["repository"]}], [{**pin, "revision": "a" * 7}],
+            [{**pin, "revision": "d" * 40}], [{**pin, "repository": "alice/other"}],
+            [pin, {**pin, "revision": "d" * 40}])]
+        bad += [{"variant": variant, "sources": [pin]}
+                for variant in ("", "Stock", "-stock", "a b", "stock\n", 1)]
+        bad.append({"variant": "stock", "sources": [pin], "note": "x"})
+        reports = [{**good, "weights": weights} for weights in bad]
+        reports.append({k: v for k, v in good.items() if k != "weights"})
+        for speeds in reports:
+            with self.subTest(speeds.get("weights", "missing")):
+                self.save(reported=speeds)
+                self.assertNotEqual(self.check().returncode, 0)
+                result = self.build()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("alice/runner", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_only_the_exact_legacy_report_may_omit_weights(self):
+        self.folder = self.root / "programs/Quat3rnion/nemochonk"
+        self.folder.mkdir(parents=True)
+        self.write("model.json", {"model": {"id": "Quat3rnion/nemochonk"},
+                                  "presets": {"chat": {"execution": {"max_sessions": 4}}}})
+        self.save(program="Quat3rnion/nemochonk", reported=LEGACY)
+        self.assertEqual(self.check().returncode, 0, self.check().stdout)
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = {row["id"]: row for row in json.loads(result.stdout)["programs"]}
+        self.assertEqual(rows["Quat3rnion/nemochonk"]["reported"], {**LEGACY, "current": False})
+        for speeds in ({**LEGACY, "decode": {"tokens_per_s": 105.1}},
+                       {**LEGACY, "date": "2026-12-24"},
+                       {k: v for k, v in LEGACY.items() if k != "decode_many"}):
+            with self.subTest(speeds):
+                self.save(reported=speeds)
+                self.assertNotEqual(self.check().returncode, 0)
+                self.assertEqual(self.build().returncode, 1)
+
+    def test_the_legacy_report_of_another_program_is_refused(self):
+        self.save(reported=LEGACY)
+        self.assertNotEqual(self.check().returncode, 0)
+        self.assertEqual(self.build().returncode, 1)
 
     def test_check_refuses_bad_fields(self):
         good = {"commit": self.first, **REPORTED}

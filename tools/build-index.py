@@ -6,6 +6,8 @@ Reads the committed programs/*/*/model.json and provenance.json. Needs the full
 Git history. A speed is current while the program folder has not changed since
 the measured commit, apart from README.md and provenance.json. If the measured
 commit is not in the history, the speed is not current. --strict refuses it.
+A speed names the weights it was measured with. Only the report in
+legacy-report.json, which is older than that rule, may leave them out.
 Halogen Arena reads the index, so the values must have the forms checked here.
 """
 import argparse
@@ -25,6 +27,9 @@ HANDLE = r"[A-Za-z0-9-]+"
 REPOSITORY = r"[\w.-]+/[\w.-]+"
 COMMIT = r"[0-9a-f]{40}"
 TEXT = r"\S.*"
+SLUG = r"[a-z0-9][a-z0-9-]*"
+LEGACY_FOLDER = "programs/Quat3rnion/nemochonk"
+LEGACY_REPORT = json.loads(Path(__file__).with_name("legacy-report.json").read_text())
 
 
 def git(*command, ok=(0,)):
@@ -55,9 +60,23 @@ def pinned(source, name):
             "revision": text(source.get("revision"), f"{name}.revision", COMMIT)}
 
 
-def reported(speeds, folder):
+def measured(weights, pins):
+    if set(weights) != {"variant", "sources"}:
+        raise ValueError("reported.weights must hold variant and sources")
+    text(weights["variant"], "reported.weights.variant", SLUG)
+    sources = weights["sources"]
+    if (not isinstance(sources, list) or not sources
+            or any(source not in pins or sources.count(source) > 1 for source in sources)):
+        raise ValueError("reported.weights.sources must be distinct pins from weights")
+
+
+def reported(speeds, folder, pins):
     if speeds is None:
         return None
+    if "weights" in speeds:
+        measured(speeds["weights"], pins)
+    elif folder != LEGACY_FOLDER or speeds != LEGACY_REPORT:
+        raise ValueError("reported.weights is required")
     commit = text(speeds["commit"], "reported.commit", COMMIT)
     date.fromisoformat(speeds["date"])
     for name in ("halogen_version", "machine", "method"):
@@ -79,6 +98,8 @@ def program(folder):
     checkpoint = (card.get("origins") or {}).get("checkpoint")
     limits = [preset["execution"]["max_sessions"] for preset in card["presets"].values()
               if (preset.get("execution") or {}).get("max_sessions") is not None]
+    weights = [{**pinned(w, "weights"), "license": text(w["license"], "weights.license")}
+               for w in provenance["weights"]]
     return {
         "id": provenance["program"],
         "model": text(card["model"].get("name", provenance["program"]), "model.name"),
@@ -87,12 +108,12 @@ def program(folder):
         "contributors": [text(c["github"], "contributors.github", HANDLE)
                          for c in provenance.get("contributors", [])],
         "license": provenance["license"],
-        "weights": [{**pinned(w, "weights"), "license": text(w["license"], "weights.license")}
-                    for w in provenance["weights"]],
+        "weights": weights,
         "loom_version": text(provenance["loom_version"], "loom_version"),
         "max_sessions": max((whole(n, "max_sessions") for n in limits), default=None),
         "commit": git("log", "-1", "--format=%H", "--", folder).stdout.strip(),
-        "reported": reported(provenance.get("reported"), folder),
+        "reported": reported(provenance.get("reported"), folder,
+                             [pinned(w, "weights") for w in weights]),
     }
 
 

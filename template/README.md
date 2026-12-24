@@ -18,6 +18,10 @@ program, and who it is for.
 Name the halogen version, the machine, the prompt and reply length, the number
 of clients, and whether the run was greedy or sampled.
 
+To show these speeds on Halogen Arena, also add `reported`, with the measured
+`weights`, to `provenance.json`. See
+[CONTRIBUTING](https://github.com/peonist-ai/textiles/blob/main/CONTRIBUTING.md#provenancejson).
+
 | Clients | Prompt tokens | Prefill tok/s | Decode tok/s |
 | ---: | ---: | ---: | ---: |
 
