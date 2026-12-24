@@ -35,7 +35,8 @@ def check_graph(src):
             assert second.pop(0) == "%origins"
             assert first == second[:3] + second[4:9]
             assert second[13] == f"%{path}_save_sn" and second[14] == norm[0]
-            assert norm[3:] == [f"%{path}_dense64_x", f"%{path}_tmeta"]
+            assert norm[3:5] == [f"%{path}_dense64_x", f"%{path}_tmeta"]
+            assert len(norm) == 5 or norm[5:] == ["%metadata" if path == "apf" else "%vpf_meta"]
 
 
 def module(src, tag, tmp, bench):
@@ -44,6 +45,8 @@ def module(src, tag, tmp, bench):
     lines = re.findall(r"^func.def inline @wy_step16\(.*?^}", src, re.M | re.S)
     origins = re.findall(r"^func.def inline @recurrent_base\(.*?^}", src, re.M | re.S)
     lines.extend(origins)
+    gdp_alt = re.findall(r"^func.def inline @nemo_gdp_(?:neu|alt)\(.*?^}", src, re.M | re.S)
+    lines.extend(gdp_alt)
     for name in (WY1, WY2, NORM):
         start = src.index(f'kernel.def export("{name}")')
         k = src[start:src.index("\n}", src.index("} launch(", start))+2]
@@ -74,9 +77,10 @@ def module(src, tag, tmp, bench):
     for key, size in work.items():
         lines.append(f"  %{key} = check.generate.fill value(0) : tensor<{size}xi32>")
     sizes.update(work)
+    norm_args = "out gate weight pack counts meta" if gdp_alt else "out gate weight pack counts"
     for name, args in ((WY1, "meta q k g M A gt ge"),
                        (WY2, "meta q k v g M A gt ge state snap out"),
-                       (NORM, "out gate weight pack counts")):
+                       (NORM, norm_args)):
         if origins and name == WY2:
             args = "origins " + args
         values = ", ".join("%"+key for key in args.split())
@@ -90,7 +94,7 @@ def module(src, tag, tmp, bench):
     if bench:
         lines.append(f"check.benchmark<@{tag}_case> @{tag}_lat {{}}")
     text = "\n".join(lines) + "\n"
-    for name in (WY1, WY2, NORM, "wy_step16", "recurrent_base"):
+    for name in (WY1, WY2, NORM, "wy_step16", "recurrent_base", "nemo_gdp_neu", "nemo_gdp_alt"):
         text = text.replace(name, tag+"_"+name)
     return text
 
