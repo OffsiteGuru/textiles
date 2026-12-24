@@ -12,6 +12,12 @@ global.rodata.def @qt_w_root_w2_p = bytes("71745f707265705f77325f7061636b65645f6
 global.rodata.def @qt_w_suf_w2_s  = bytes("2e657870657274732e414c4c2e77322e7765696768745f7363616c65")
 // "qt_prep_w2_scales_km"
 global.rodata.def @qt_w_root_w2_s = bytes("71745f707265705f77325f7363616c65735f6b6d")
+// === BEGIN QT_W1_SCALES_2B (patch_w6_w1_scales2b.py) ===
+// ".experts.ALL.w1.weight_scale"
+global.rodata.def @qt_w_suf_w1_s  = bytes("2e657870657274732e414c4c2e77312e7765696768745f7363616c65")
+// "qt_prep_w1_scales_2b"
+global.rodata.def @qt_w_root_w1_s = bytes("71745f707265705f77315f7363616c65735f3262")
+// === END QT_W1_SCALES_2B (patch_w6_w1_scales2b.py) ===
 
 func.def @qt_has_suffix(%s: buffer, %suf: buffer) -> (i1) {
   %ls = buffer.length %s
@@ -53,7 +59,19 @@ func.def public @prepare_weight(%key: buffer) -> (i64) {
       %_st_s = func.call @stage(%rt_s, %z64) : (buffer, i64) -> (i32)
       scf.yield %sz_s : i64
     } else {
-      scf.yield %z64 : i64
+      %suf_w1s = global.load @qt_w_suf_w1_s : buffer
+      %is_w1s = func.call @qt_has_suffix(%key, %suf_w1s) : (buffer, buffer) -> (i1)
+      %r_w1s = scf.if %is_w1s -> (i64) {
+        // Omit @input so runtime loads raw 50,331,648 B into %data and runs
+        // @qt_prep_w1_scales_2b(%data) in-place (32 KiB/expert packed, 0 B staging).
+        %sz_w1s = scalar.constant 50331648 : i64
+        %rt_w1s = global.load @qt_w_root_w1_s : buffer
+        %_st_w1s = func.call @stage(%rt_w1s, %z64) : (buffer, i64) -> (i32)
+        scf.yield %sz_w1s : i64
+      } else {
+        scf.yield %z64 : i64
+      }
+      scf.yield %r_w1s : i64
     }
     scf.yield %r_s : i64
   }

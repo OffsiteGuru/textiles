@@ -534,7 +534,8 @@ def records(context, pool, rows, pins, drafting):
     carry = 332032 if drafting else 0
     geometry = [PAGE, maps, carry, 40 * spans if drafting else 4, private + 512 + tokens, slot, state, slots]
     regions = [(a, GAPS[k] * pool, n, layer, PAGE * WIDTHS[k]) for a, n in ((1, 8), (9, 1))[:1 + bool(drafting)] for k in WIDTHS]
-    sizes = {1: private + slots * slot, 3: table, 6: (rows + pins) * carry, 9: layer * bool(drafting), 10: table * bool(drafting)}
+    carry_size = (max((rows + pins) * carry, 5312512) + 101712128) if drafting else 0
+    sizes = {1: private + slots * slot, 3: table, 6: carry_size, 9: layer * bool(drafting), 10: table * bool(drafting)}
     taken = {1: [(private, sizes[1])], 9: []}
     for allocation, origin, count, stride, page in regions:
         assert page * (pool // PAGE) <= stride and pool % PAGE == 0
