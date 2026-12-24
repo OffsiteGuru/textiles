@@ -3,6 +3,12 @@
 // across all 28 trunk MoE layers and mtp_layers.0.
 
 func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+func.decl import("weights") @input(%source: i32, %key: buffer, %key_offset: i64, %key_length: i64, %offset: i64, %length: i64, %alignment: i64) -> (i64)
+func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)
+// "aq.q4.output.weight", "q1k_prep_head", "q1k.input"
+global.rodata.def @q1k_key  = bytes("61712e71342e6f75747075742e776569676874")
+global.rodata.def @q1k_root = bytes("71316b5f707265705f68656164")
+global.rodata.def @q1k_cfg  = bytes("71316b2e696e707574")
 
 // ".experts.ALL.w2.weight"
 global.rodata.def @qt_w_suf_w2_p  = bytes("2e657870657274732e414c4c2e77322e776569676874")
@@ -69,7 +75,28 @@ func.def public @prepare_weight(%key: buffer) -> (i64) {
         %_st_w1s = func.call @stage(%rt_w1s, %z64) : (buffer, i64) -> (i32)
         scf.yield %sz_w1s : i64
       } else {
+      %k_h = global.load @q1k_key : buffer
+      %lk = buffer.length %key
+      %lh = buffer.length %k_h
+      %gl = index.cmp eq, %lk, %lh : offset
+      %su = func.call @qt_has_suffix(%key, %k_h) : (buffer, buffer) -> (i1)
+      %is_h = scalar.andi %gl, %su : i1
+      %r_h = scf.if %is_h -> (i64) {
+        %src = scalar.constant 0 : i32
+        %inl = scalar.constant 452984832 : i64
+        %al = scalar.constant 256 : i64
+        %kl = index.cast %lk : offset to i64
+        %inoff = func.call @input(%src, %key, %z64, %kl, %z64, %inl, %al) : (i32, buffer, i64, i64, i64, i64, i64) -> (i64)
+        %rt_h = global.load @q1k_root : buffer
+        %st_h = func.call @stage(%rt_h, %z64) : (buffer, i64) -> (i32)
+        %cf_h = global.load @q1k_cfg : buffer
+        func.call @config_i64(%st_h, %cf_h, %inoff) : (i32, buffer, i64)
+        %sz_h = scalar.constant 554708992 : i64
+        scf.yield %sz_h : i64
+      } else {
         scf.yield %z64 : i64
+      }
+      scf.yield %r_h : i64
       }
       scf.yield %r_w1s : i64
     }

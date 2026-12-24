@@ -155,12 +155,7 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   %results_bytes = scalar.muli %span_capacity, %result_stride : i64
   %first_bank_stride = scalar.constant 40 : i64
   %feedback_split = scalar.muli %span_capacity, %first_bank_stride : i64
-  // W6_Q1S_CARRY_TAIL: reserve 16 owners (5312512 B) + 256 B flag + 96 MiB K=3072 signs + 1 MiB f32 row scales (+101712128 B).
-  %q1s_min_base = scalar.constant 5312512 : i64
-  %q1s_extra = scalar.constant 101712128 : i64
-  %carry_head = scalar.maxui %carry_bytes, %q1s_min_base : i64
-  %carry_q1s = scalar.addi %carry_head, %q1s_extra : i64
-  %carry_on = scf.select %on, %carry_q1s, %c0_i64 : i64
+  %carry_on = scf.select %on, %carry_bytes, %c0_i64 : i64
   %committed_on = scf.select %on, %committed_bytes, %c0_i64 : i64
   %results_on = scf.select %on, %results_bytes, %c0_i64 : i64
   %draft_on = scf.select %on, %layer_bytes, %c0_i64 : i64
