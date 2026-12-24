@@ -1,0 +1,104 @@
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+func.decl import("prepare") @source_scope(%scope: buffer) -> (i32)
+func.decl import("prepare") @parameter(%stage: i32, %binding: i32, %input: i32, %source: i32, %policy: buffer)
+
+func.def public @prepare(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer) {
+  %c0 = scalar.constant 0 : i32
+  %lm_scope  = buffer.constant utf8("lm") : buffer
+  %dit_scope = buffer.constant utf8("dit") : buffer
+  %dec_scope = buffer.constant utf8("decoder") : buffer
+  %lm_src  = func.call @source_scope(%lm_scope)  : (buffer) -> (i32)
+  %dit_src = func.call @source_scope(%dit_scope) : (buffer) -> (i32)
+  %dec_src = func.call @source_scope(%dec_scope) : (buffer) -> (i32)
+  %policy  = buffer.constant utf8("program/weights.loom") : buffer
+
+  %t0  = scalar.constant 0  : i64
+  %t1  = scalar.constant 1  : i64
+  %t2  = scalar.constant 2  : i64
+  %t3  = scalar.constant 3  : i64
+  %t4  = scalar.constant 4  : i64
+  %t5  = scalar.constant 5  : i64
+  %t6  = scalar.constant 6  : i64
+  %t7  = scalar.constant 7  : i64
+  %t8  = scalar.constant 8  : i64
+  %t9  = scalar.constant 9  : i64
+  %t10 = scalar.constant 10 : i64
+  %t11 = scalar.constant 11 : i64
+  %t12 = scalar.constant 12 : i64
+  %t13 = scalar.constant 13 : i64
+  %t14 = scalar.constant 14 : i64
+
+  %r0 = buffer.constant utf8("stage_pipe_init_req") : buffer
+  %s0 = func.call @stage(%r0, %t0) : (buffer, i64) -> (i32)
+
+  %r1 = buffer.constant utf8("stage_lm_prefill") : buffer
+  %s1 = func.call @stage(%r1, %t1) : (buffer, i64) -> (i32)
+  func.call @parameter(%s1, %c0, %c0, %lm_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %r2 = buffer.constant utf8("stage_lm_decode_plan") : buffer
+  %s2 = func.call @stage(%r2, %t2) : (buffer, i64) -> (i32)
+  func.call @parameter(%s2, %c0, %c0, %lm_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %r3 = buffer.constant utf8("stage_pipe_write_dit_cond") : buffer
+  %s3 = func.call @stage(%r3, %t3) : (buffer, i64) -> (i32)
+
+  %r4 = buffer.constant utf8("stage_dit_encode_text") : buffer
+  %s4 = func.call @stage(%r4, %t4) : (buffer, i64) -> (i32)
+  func.call @parameter(%s4, %c0, %c0, %dit_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %r5 = buffer.constant utf8("stage_lm_decode_music") : buffer
+  %s5 = func.call @stage(%r5, %t5) : (buffer, i64) -> (i32)
+  func.call @parameter(%s5, %c0, %c0, %lm_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %r6 = buffer.constant utf8("stage_pipe_prep_window") : buffer
+  %s6 = func.call @stage(%r6, %t6) : (buffer, i64) -> (i32)
+  func.call @parameter(%s6, %c0, %c0, %dit_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %r7 = buffer.constant utf8("stage_dit_step") : buffer
+  %s7 = func.call @stage(%r7, %t7) : (buffer, i64) -> (i32)
+  func.call @parameter(%s7, %c0, %c0, %dit_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %r8 = buffer.constant utf8("stage_pipe_decode_chunk") : buffer
+  %s8 = func.call @stage(%r8, %t8) : (buffer, i64) -> (i32)
+  func.call @parameter(%s8, %c0, %c0, %dec_src, %policy) : (i32, i32, i32, i32, buffer)
+
+  %r9 = buffer.constant utf8("stage_pipe_crossfade_win") : buffer
+  %s9 = func.call @stage(%r9, %t9) : (buffer, i64) -> (i32)
+
+  %r10 = buffer.constant utf8("stage_pipe_emit_audio") : buffer
+  %s10 = func.call @stage(%r10, %t10) : (buffer, i64) -> (i32)
+
+  %r11 = buffer.constant utf8("stage_pipe_load_lm_chunk") : buffer
+  %s11 = func.call @stage(%r11, %t11) : (buffer, i64) -> (i32)
+
+  %r12 = buffer.constant utf8("stage_pipe_load_ref_lat") : buffer
+  %s12 = func.call @stage(%r12, %t12) : (buffer, i64) -> (i32)
+
+  %r13 = buffer.constant utf8("stage_pipe_emit_tokens") : buffer
+  %s13 = func.call @stage(%r13, %t13) : (buffer, i64) -> (i32)
+
+  %r14 = buffer.constant utf8("stage_pipe_emit_latent") : buffer
+  %s14 = func.call @stage(%r14, %t14) : (buffer, i64) -> (i32)
+
+  %rows = scalar.constant 1 : i64
+  %batch = scalar.constant 1 : i64
+  %req_stride = scalar.constant 262144 : i64
+  %cond_bytes = scalar.constant 64 : i64
+  %stream_stride = scalar.constant 206760704 : i64
+  %work_bytes = scalar.constant 8192 : i64
+  %out_bytes = scalar.constant 384000 : i64
+  %fb_bytes = scalar.constant 384000 : i64
+  %block_frames = scalar.constant 48000 : i64
+  %sr = scalar.constant 48000 : i64
+  %ch = scalar.constant 2 : i64
+
+  %tok = buffer.constant utf8("prompt") : buffer
+  %name = buffer.constant utf8("ace-music-v1-flash") : buffer
+  %empty = buffer.constant utf8("") : buffer
+  %cond_off = index.constant 64 : offset
+  %init_cond = buffer.alloca<private> align(16) %cond_off : buffer
+  %zero_off = index.constant 0 : offset
+  %zero32 = scalar.constant 0 : i32
+  buffer.fill %zero32, %init_cond[%zero_off], %cond_off : i32
+  func.return %rows, %batch, %req_stride, %cond_bytes, %stream_stride, %work_bytes, %out_bytes, %fb_bytes, %block_frames, %sr, %ch, %tok, %name, %empty, %init_cond : i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer
+}
