@@ -1,0 +1,396 @@
+kernel.decl @dit_linear_1024_2048_1536_gelu() launch(%in: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_linear_1024_1536_1536() launch(%in: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_linear_1024_1536_1536_vcol() launch(%in: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_rms_1024_1536() launch(%in: buffer, %w: buffer, %out: buffer)
+
+kernel.decl @dit_time_lin1() launch(%work: buffer, %w1: buffer, %b1: buffer, %t1_out: buffer)
+kernel.decl @dit_time_lin2() launch(%t1: buffer, %w2: buffer, %b2: buffer, %t_emb: buffer)
+kernel.decl @dit_time_proj() launch(%t_emb: buffer, %wp: buffer, %bp: buffer, %t_mod: buffer)
+kernel.decl @dit_adaln_1() launch(%x: buffer, %sst: buffer, %t_mod: buffer, %out: buffer)
+kernel.decl @dit_linear_3008_1536_1536() launch(%in: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_linear_3008_1536_1536_vcol() launch(%in: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_linear_3008_1536_8960_gelu() launch(%in: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_linear_3008_8960_1536() launch(%in: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_linear_3008_1536_128() launch(%in: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_rms_3008_1536() launch(%in: buffer, %w: buffer, %out: buffer)
+kernel.decl @dit_self_attn() launch(%q: buffer, %k: buffer, %v: buffer, %out: buffer)
+kernel.decl @dit_gated_res1_ln_affine() launch(%x: buffer, %upd: buffer, %sst: buffer, %t_mod: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_res_add_adaln2() launch(%x: buffer, %upd: buffer, %sst: buffer, %t_mod: buffer, %out: buffer)
+kernel.decl @dit_gated_res_2() launch(%x: buffer, %upd: buffer, %sst: buffer, %t_mod: buffer)
+kernel.decl @dit_head_adaln() launch(%x: buffer, %sst: buffer, %t_emb: buffer, %out: buffer)
+
+kernel.decl @dit_rope_tables_row() launch(%work: buffer, %stream: buffer)
+kernel.decl @dit_init_noise_row() launch(%work: buffer, %request: buffer, %stream: buffer)
+kernel.decl @dit_pack_ctx_in_row() launch(%work: buffer, %request: buffer, %stream: buffer, %ctx_in: buffer)
+kernel.decl @dit_copy_layer_kv_row() launch(%ck_src: buffer, %cv_src: buffer, %work: buffer, %ck_all: buffer, %cv_all: buffer)
+kernel.decl @dit_tc_lin1() launch(%work: buffer, %w1: buffer, %b1: buffer, %t1_all: buffer)
+kernel.decl @dit_tc_lin2() launch(%work: buffer, %t1_all: buffer, %w2: buffer, %b2: buffer, %te_all: buffer)
+kernel.decl @dit_tc_proj() launch(%work: buffer, %te_all: buffer, %wp: buffer, %bp: buffer, %tm_all: buffer)
+kernel.decl @dit_tc_decide() launch(%work: buffer, %tm_all: buffer, %output: buffer)
+
+kernel.decl @dit_patch_embed_row() launch(%work: buffer, %stream: buffer, %w: buffer, %b: buffer, %x_out: buffer, %x0_out: buffer)
+kernel.decl @dit_rms_rope_3008_1536_row() launch(%in: buffer, %w: buffer, %work: buffer, %stream: buffer, %out: buffer)
+kernel.decl @dit_cross_attn_row() launch(%q: buffer, %ck_all: buffer, %cv_all: buffer, %work: buffer, %out: buffer)
+kernel.decl @dit_save_res_row() launch(%work: buffer, %x: buffer, %x0: buffer, %stream: buffer)
+kernel.decl @dit_add_prev_res_row() launch(%work: buffer, %stream: buffer, %x: buffer)
+kernel.decl @dit_cfg_euler_update_row() launch(%work: buffer, %head_out: buffer, %stream: buffer)
+
+kernel.decl @dit_time_lin1_b2() launch(%work: buffer, %w1: buffer, %b1: buffer, %t1_out: buffer)
+kernel.decl @dit_time_lin2_b2() launch(%t1: buffer, %w2: buffer, %b2: buffer, %t_emb: buffer)
+kernel.decl @dit_time_proj_b2() launch(%t_emb: buffer, %wp: buffer, %bp: buffer, %t_mod: buffer)
+kernel.decl @dit_patch_embed_b2() launch(%work: buffer, %stream: buffer, %w: buffer, %b: buffer, %x_out: buffer, %x0_out: buffer)
+kernel.decl @dit_adaln_1_b2() launch(%x: buffer, %sst: buffer, %t_mod: buffer, %out: buffer)
+kernel.decl @dit_linear_6016_1536_1536() launch(%in: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_linear_6016_1536_1536_vcol() launch(%in: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_linear_6016_1536_8960_gelu() launch(%in: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_linear_6016_8960_1536() launch(%in: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_linear_6016_1536_128() launch(%in: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_rms_rope_6016_1536() launch(%in: buffer, %w: buffer, %work: buffer, %stream: buffer, %out: buffer)
+kernel.decl @dit_rms_6016_1536() launch(%in: buffer, %w: buffer, %out: buffer)
+kernel.decl @dit_self_attn_b2() launch(%q: buffer, %k: buffer, %v: buffer, %out: buffer)
+kernel.decl @dit_cross_attn_b2() launch(%q: buffer, %ck_all: buffer, %cv_all: buffer, %work: buffer, %out: buffer)
+kernel.decl @dit_gated_res1_ln_affine_b2() launch(%x: buffer, %upd: buffer, %sst: buffer, %t_mod: buffer, %w: buffer, %b: buffer, %out: buffer)
+kernel.decl @dit_res_add_adaln2_b2() launch(%x: buffer, %upd: buffer, %sst: buffer, %t_mod: buffer, %out: buffer)
+kernel.decl @dit_gated_res_2_b2() launch(%x: buffer, %upd: buffer, %sst: buffer, %t_mod: buffer)
+kernel.decl @dit_save_res_b2() launch(%work: buffer, %x: buffer, %x0: buffer, %stream: buffer)
+kernel.decl @dit_head_adaln_b2() launch(%x: buffer, %sst: buffer, %t_emb: buffer, %out: buffer)
+kernel.decl @dit_cfg_euler_update_b2() launch(%work: buffer, %head_out: buffer, %stream: buffer)
+
+command.def public @stage_dit_prep() launch(%weights: buffer, %work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %off_ck_base = index.constant 3635200 : offset
+  %off_cv_base = index.constant 98007040 : offset
+  %kv_layer_bytes = index.constant 3145728 : offset
+
+  %ctx_in_bytes = index.constant 4194304 : offset
+  %ctx_bytes = index.constant 3145728 : offset
+  %ctx_in = buffer.alloca<global> align(256) %ctx_in_bytes : buffer
+  %ctx_mid = buffer.alloca<global> align(256) %ctx_bytes : buffer
+  %ctx = buffer.alloca<global> align(256) %ctx_bytes : buffer
+  %ck_tmp = buffer.alloca<global> align(256) %ctx_bytes : buffer
+  %cv_tmp = buffer.alloca<global> align(256) %ctx_bytes : buffer
+
+  command.concurrent {
+    kernel.launch @dit_rope_tables_row(%work, %stream) : (buffer, buffer)
+    kernel.launch @dit_init_noise_row(%work, %request, %stream) : (buffer, buffer, buffer)
+    kernel.launch @dit_pack_ctx_in_row(%work, %request, %stream, %ctx_in) : (buffer, buffer, buffer, buffer)
+  }
+
+  %w_t1 = command.parameter %weights, "condition_embedder.text_embedder.linear_1.weight" : view<1536x2048xbf16>
+  %b_t1 = command.parameter %weights, "condition_embedder.text_embedder.linear_1.bias" : view<1536xbf16>
+  %w_t2 = command.parameter %weights, "condition_embedder.text_embedder.linear_2.weight" : view<1536x1536xbf16>
+  %b_t2 = command.parameter %weights, "condition_embedder.text_embedder.linear_2.bias" : view<1536xbf16>
+  kernel.launch @dit_linear_1024_2048_1536_gelu(%ctx_in, %w_t1, %b_t1, %ctx_mid) : (buffer, view<1536x2048xbf16>, view<1536xbf16>, buffer)
+  kernel.launch @dit_linear_1024_1536_1536(%ctx_mid, %w_t2, %b_t2, %ctx) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %layers = index.constant 30 : index
+  scf.for %layer = [%c0 to %layers step %c1] unroll {
+    %l_off = index.scale %layer, %kv_layer_bytes : index, offset -> offset
+    %ck_off = index.add %off_ck_base, %l_off : offset
+    %cv_off = index.add %off_cv_base, %l_off : offset
+    %ck_all = buffer.view %stream[%ck_off] : buffer -> view<631578624xi8>
+    %cv_all = buffer.view %stream[%cv_off] : buffer -> view<631578624xi8>
+    %w_ck = command.parameter %weights, "blocks.{}.attn2.to_k.weight"[%layer] : view<1536x1536xbf16>
+    %b_ck = command.parameter %weights, "blocks.{}.attn2.to_k.bias"[%layer] : view<1536xbf16>
+    %w_nk = command.parameter %weights, "blocks.{}.attn2.norm_k.weight"[%layer] : view<1536xbf16>
+    %w_cv = command.parameter %weights, "blocks.{}.attn2.to_v.weight"[%layer] : view<1536x1536xbf16>
+    %b_cv = command.parameter %weights, "blocks.{}.attn2.to_v.bias"[%layer] : view<1536xbf16>
+    command.concurrent {
+      command.serial {
+        kernel.launch @dit_linear_1024_1536_1536(%ctx, %w_ck, %b_ck, %ck_tmp) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+        kernel.launch @dit_rms_1024_1536(%ck_tmp, %w_nk, %ck_tmp) : (buffer, view<1536xbf16>, buffer)
+      }
+      kernel.launch @dit_linear_1024_1536_1536_vcol(%ctx, %w_cv, %b_cv, %cv_tmp) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+    }
+    kernel.launch @dit_copy_layer_kv_row(%ck_tmp, %cv_tmp, %work, %ck_all, %cv_all) : (buffer, buffer, buffer, view<631578624xi8>, view<631578624xi8>)
+  }
+  command.return
+}
+
+command.def public @stage_dit_step() launch(%weights: buffer, %work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %off_ck_base = index.constant 3635200 : offset
+  %off_cv_base = index.constant 98007040 : offset
+  %kv_layer_bytes = index.constant 3145728 : offset
+
+  %t_bytes = index.constant 6144 : offset
+  %tmod_bytes = index.constant 36864 : offset
+  %x_bytes = index.constant 9240576 : offset
+  %ffn_bytes = index.constant 53903360 : offset
+
+  %t1 = buffer.alloca<global> align(256) %t_bytes : buffer
+  %t_emb = buffer.alloca<global> align(256) %t_bytes : buffer
+  %t_mod = buffer.alloca<global> align(256) %tmod_bytes : buffer
+  %x = buffer.alloca<global> align(256) %x_bytes : buffer
+  %x0 = buffer.alloca<global> align(256) %x_bytes : buffer
+  %y = buffer.alloca<global> align(256) %x_bytes : buffer
+  %q = buffer.alloca<global> align(256) %x_bytes : buffer
+  %k = buffer.alloca<global> align(256) %x_bytes : buffer
+  %v = buffer.alloca<global> align(256) %x_bytes : buffer
+  %attn_ctx = buffer.alloca<global> align(256) %x_bytes : buffer
+  %proj = buffer.alloca<global> align(256) %x_bytes : buffer
+  %ffn_mid = buffer.alloca<global> align(256) %ffn_bytes : buffer
+
+  %w_tp = command.parameter %weights, "condition_embedder.time_proj.weight" : view<9216x1536xbf16>
+  %b_tp = command.parameter %weights, "condition_embedder.time_proj.bias" : view<9216xbf16>
+  %w_te1 = command.parameter %weights, "condition_embedder.time_embedder.linear_1.weight" : view<1536x256xbf16>
+  %b_te1 = command.parameter %weights, "condition_embedder.time_embedder.linear_1.bias" : view<1536xbf16>
+  %w_te2 = command.parameter %weights, "condition_embedder.time_embedder.linear_2.weight" : view<1536x1536xbf16>
+  %b_te2 = command.parameter %weights, "condition_embedder.time_embedder.linear_2.bias" : view<1536xbf16>
+  %w_pe = command.parameter %weights, "patch_embedding.weight" : view<1536x128xbf16>
+  %b_pe = command.parameter %weights, "patch_embedding.bias" : view<1536xbf16>
+  %h_sst = command.parameter %weights, "scale_shift_table" : view<2x1536xbf16>
+  %w_h = command.parameter %weights, "proj_out.weight" : view<128x1536xbf16>
+  %b_h = command.parameter %weights, "proj_out.bias" : view<128xbf16>
+
+  command.concurrent {
+    command.serial {
+      kernel.launch @dit_time_lin1(%work, %w_te1, %b_te1, %t1) : (buffer, view<1536x256xbf16>, view<1536xbf16>, buffer)
+      kernel.launch @dit_time_lin2(%t1, %w_te2, %b_te2, %t_emb) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+      kernel.launch @dit_time_proj(%t_emb, %w_tp, %b_tp, %t_mod) : (buffer, view<9216x1536xbf16>, view<9216xbf16>, buffer)
+    }
+    kernel.launch @dit_patch_embed_row(%work, %stream, %w_pe, %b_pe, %x, %x0) : (buffer, buffer, view<1536x128xbf16>, view<1536xbf16>, buffer, buffer)
+  }
+
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %layers = index.constant 30 : index
+  scf.for %layer = [%c0 to %layers step %c1] unroll {
+    %l_off = index.scale %layer, %kv_layer_bytes : index, offset -> offset
+    %ck_off = index.add %off_ck_base, %l_off : offset
+    %cv_off = index.add %off_cv_base, %l_off : offset
+    %ck_all = buffer.view %stream[%ck_off] : buffer -> view<631578624xi8>
+    %cv_all = buffer.view %stream[%cv_off] : buffer -> view<631578624xi8>
+
+    %sst = command.parameter %weights, "blocks.{}.scale_shift_table"[%layer] : view<6x1536xbf16>
+    %w_q1 = command.parameter %weights, "blocks.{}.attn1.to_q.weight"[%layer] : view<1536x1536xbf16>
+    %b_q1 = command.parameter %weights, "blocks.{}.attn1.to_q.bias"[%layer] : view<1536xbf16>
+    %w_k1 = command.parameter %weights, "blocks.{}.attn1.to_k.weight"[%layer] : view<1536x1536xbf16>
+    %b_k1 = command.parameter %weights, "blocks.{}.attn1.to_k.bias"[%layer] : view<1536xbf16>
+    %w_v1 = command.parameter %weights, "blocks.{}.attn1.to_v.weight"[%layer] : view<1536x1536xbf16>
+    %b_v1 = command.parameter %weights, "blocks.{}.attn1.to_v.bias"[%layer] : view<1536xbf16>
+    %w_nq1 = command.parameter %weights, "blocks.{}.attn1.norm_q.weight"[%layer] : view<1536xbf16>
+    %w_nk1 = command.parameter %weights, "blocks.{}.attn1.norm_k.weight"[%layer] : view<1536xbf16>
+    %w_o1 = command.parameter %weights, "blocks.{}.attn1.to_out.0.weight"[%layer] : view<1536x1536xbf16>
+    %b_o1 = command.parameter %weights, "blocks.{}.attn1.to_out.0.bias"[%layer] : view<1536xbf16>
+
+    %w_n3 = command.parameter %weights, "blocks.{}.norm2.weight"[%layer] : view<1536xbf16>
+    %b_n3 = command.parameter %weights, "blocks.{}.norm2.bias"[%layer] : view<1536xbf16>
+    %w_q2 = command.parameter %weights, "blocks.{}.attn2.to_q.weight"[%layer] : view<1536x1536xbf16>
+    %b_q2 = command.parameter %weights, "blocks.{}.attn2.to_q.bias"[%layer] : view<1536xbf16>
+    %w_nq2 = command.parameter %weights, "blocks.{}.attn2.norm_q.weight"[%layer] : view<1536xbf16>
+    %w_o2 = command.parameter %weights, "blocks.{}.attn2.to_out.0.weight"[%layer] : view<1536x1536xbf16>
+    %b_o2 = command.parameter %weights, "blocks.{}.attn2.to_out.0.bias"[%layer] : view<1536xbf16>
+
+    %w_f0 = command.parameter %weights, "blocks.{}.ffn.net.0.proj.weight"[%layer] : view<8960x1536xbf16>
+    %b_f0 = command.parameter %weights, "blocks.{}.ffn.net.0.proj.bias"[%layer] : view<8960xbf16>
+    %w_f2 = command.parameter %weights, "blocks.{}.ffn.net.2.weight"[%layer] : view<1536x8960xbf16>
+    %b_f2 = command.parameter %weights, "blocks.{}.ffn.net.2.bias"[%layer] : view<1536xbf16>
+
+    kernel.launch @dit_adaln_1(%x, %sst, %t_mod, %y) : (buffer, view<6x1536xbf16>, buffer, buffer)
+    command.concurrent {
+      command.serial {
+        kernel.launch @dit_linear_3008_1536_1536(%y, %w_q1, %b_q1, %q) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+        kernel.launch @dit_rms_rope_3008_1536_row(%q, %w_nq1, %work, %stream, %q) : (buffer, view<1536xbf16>, buffer, buffer, buffer)
+      }
+      command.serial {
+        kernel.launch @dit_linear_3008_1536_1536(%y, %w_k1, %b_k1, %k) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+        kernel.launch @dit_rms_rope_3008_1536_row(%k, %w_nk1, %work, %stream, %k) : (buffer, view<1536xbf16>, buffer, buffer, buffer)
+      }
+      kernel.launch @dit_linear_3008_1536_1536_vcol(%y, %w_v1, %b_v1, %v) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+    }
+    kernel.launch @dit_self_attn(%q, %k, %v, %attn_ctx) : (buffer, buffer, buffer, buffer)
+    kernel.launch @dit_linear_3008_1536_1536(%attn_ctx, %w_o1, %b_o1, %proj) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+
+    kernel.launch @dit_gated_res1_ln_affine(%x, %proj, %sst, %t_mod, %w_n3, %b_n3, %y) : (buffer, buffer, view<6x1536xbf16>, buffer, view<1536xbf16>, view<1536xbf16>, buffer)
+    kernel.launch @dit_linear_3008_1536_1536(%y, %w_q2, %b_q2, %q) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+    kernel.launch @dit_rms_3008_1536(%q, %w_nq2, %q) : (buffer, view<1536xbf16>, buffer)
+    kernel.launch @dit_cross_attn_row(%q, %ck_all, %cv_all, %work, %attn_ctx) : (buffer, view<631578624xi8>, view<631578624xi8>, buffer, buffer)
+    kernel.launch @dit_linear_3008_1536_1536(%attn_ctx, %w_o2, %b_o2, %proj) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+
+    kernel.launch @dit_res_add_adaln2(%x, %proj, %sst, %t_mod, %y) : (buffer, buffer, view<6x1536xbf16>, buffer, buffer)
+    kernel.launch @dit_linear_3008_1536_8960_gelu(%y, %w_f0, %b_f0, %ffn_mid) : (buffer, view<8960x1536xbf16>, view<8960xbf16>, buffer)
+    kernel.launch @dit_linear_3008_8960_1536(%ffn_mid, %w_f2, %b_f2, %proj) : (buffer, view<1536x8960xbf16>, view<1536xbf16>, buffer)
+    kernel.launch @dit_gated_res_2(%x, %proj, %sst, %t_mod) : (buffer, buffer, view<6x1536xbf16>, buffer)
+  }
+
+  kernel.launch @dit_save_res_row(%work, %x, %x0, %stream) : (buffer, buffer, buffer, buffer)
+
+  kernel.launch @dit_head_adaln(%x, %h_sst, %t_emb, %y) : (buffer, view<2x1536xbf16>, buffer, buffer)
+  kernel.launch @dit_linear_3008_1536_128(%y, %w_h, %b_h, %proj) : (buffer, view<128x1536xbf16>, view<128xbf16>, buffer)
+  kernel.launch @dit_cfg_euler_update_row(%work, %proj, %stream) : (buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @stage_dit_step_cached() launch(%weights: buffer, %work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %t_bytes = index.constant 6144 : offset
+  %x_bytes = index.constant 9240576 : offset
+  %h_bytes = index.constant 770048 : offset
+
+  %t1 = buffer.alloca<global> align(256) %t_bytes : buffer
+  %t_emb = buffer.alloca<global> align(256) %t_bytes : buffer
+  %x = buffer.alloca<global> align(256) %x_bytes : buffer
+  %y = buffer.alloca<global> align(256) %x_bytes : buffer
+  %proj = buffer.alloca<global> align(256) %h_bytes : buffer
+
+  %w_te1 = command.parameter %weights, "condition_embedder.time_embedder.linear_1.weight" : view<1536x256xbf16>
+  %b_te1 = command.parameter %weights, "condition_embedder.time_embedder.linear_1.bias" : view<1536xbf16>
+  %w_te2 = command.parameter %weights, "condition_embedder.time_embedder.linear_2.weight" : view<1536x1536xbf16>
+  %b_te2 = command.parameter %weights, "condition_embedder.time_embedder.linear_2.bias" : view<1536xbf16>
+  %w_pe = command.parameter %weights, "patch_embedding.weight" : view<1536x128xbf16>
+  %b_pe = command.parameter %weights, "patch_embedding.bias" : view<1536xbf16>
+  %h_sst = command.parameter %weights, "scale_shift_table" : view<2x1536xbf16>
+  %w_h = command.parameter %weights, "proj_out.weight" : view<128x1536xbf16>
+  %b_h = command.parameter %weights, "proj_out.bias" : view<128xbf16>
+
+  command.concurrent {
+    command.serial {
+      kernel.launch @dit_time_lin1(%work, %w_te1, %b_te1, %t1) : (buffer, view<1536x256xbf16>, view<1536xbf16>, buffer)
+      kernel.launch @dit_time_lin2(%t1, %w_te2, %b_te2, %t_emb) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+    }
+    command.serial {
+      kernel.launch @dit_patch_embed_row(%work, %stream, %w_pe, %b_pe, %x, %y) : (buffer, buffer, view<1536x128xbf16>, view<1536xbf16>, buffer, buffer)
+      kernel.launch @dit_add_prev_res_row(%work, %stream, %x) : (buffer, buffer, buffer)
+    }
+  }
+
+  kernel.launch @dit_head_adaln(%x, %h_sst, %t_emb, %y) : (buffer, view<2x1536xbf16>, buffer, buffer)
+  kernel.launch @dit_linear_3008_1536_128(%y, %w_h, %b_h, %proj) : (buffer, view<128x1536xbf16>, view<128xbf16>, buffer)
+  kernel.launch @dit_cfg_euler_update_row(%work, %proj, %stream) : (buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @stage_dit_step_b2() launch(%weights: buffer, %work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %off_ck_base = index.constant 3635200 : offset
+  %off_cv_base = index.constant 98007040 : offset
+  %kv_layer_bytes = index.constant 3145728 : offset
+
+  %t_bytes = index.constant 12288 : offset
+  %tmod_bytes = index.constant 73728 : offset
+  %x_bytes = index.constant 18481152 : offset
+  %ffn_bytes = index.constant 107806720 : offset
+
+  %t1 = buffer.alloca<global> align(256) %t_bytes : buffer
+  %t_emb = buffer.alloca<global> align(256) %t_bytes : buffer
+  %t_mod = buffer.alloca<global> align(256) %tmod_bytes : buffer
+  %x = buffer.alloca<global> align(256) %x_bytes : buffer
+  %x0 = buffer.alloca<global> align(256) %x_bytes : buffer
+  %y = buffer.alloca<global> align(256) %x_bytes : buffer
+  %q = buffer.alloca<global> align(256) %x_bytes : buffer
+  %k = buffer.alloca<global> align(256) %x_bytes : buffer
+  %v = buffer.alloca<global> align(256) %x_bytes : buffer
+  %attn_ctx = buffer.alloca<global> align(256) %x_bytes : buffer
+  %proj = buffer.alloca<global> align(256) %x_bytes : buffer
+  %ffn_mid = buffer.alloca<global> align(256) %ffn_bytes : buffer
+
+  %w_tp = command.parameter %weights, "condition_embedder.time_proj.weight" : view<9216x1536xbf16>
+  %b_tp = command.parameter %weights, "condition_embedder.time_proj.bias" : view<9216xbf16>
+  %w_te1 = command.parameter %weights, "condition_embedder.time_embedder.linear_1.weight" : view<1536x256xbf16>
+  %b_te1 = command.parameter %weights, "condition_embedder.time_embedder.linear_1.bias" : view<1536xbf16>
+  %w_te2 = command.parameter %weights, "condition_embedder.time_embedder.linear_2.weight" : view<1536x1536xbf16>
+  %b_te2 = command.parameter %weights, "condition_embedder.time_embedder.linear_2.bias" : view<1536xbf16>
+  %w_pe = command.parameter %weights, "patch_embedding.weight" : view<1536x128xbf16>
+  %b_pe = command.parameter %weights, "patch_embedding.bias" : view<1536xbf16>
+  %h_sst = command.parameter %weights, "scale_shift_table" : view<2x1536xbf16>
+  %w_h = command.parameter %weights, "proj_out.weight" : view<128x1536xbf16>
+  %b_h = command.parameter %weights, "proj_out.bias" : view<128xbf16>
+
+  command.concurrent {
+    command.serial {
+      kernel.launch @dit_time_lin1_b2(%work, %w_te1, %b_te1, %t1) : (buffer, view<1536x256xbf16>, view<1536xbf16>, buffer)
+      kernel.launch @dit_time_lin2_b2(%t1, %w_te2, %b_te2, %t_emb) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+      kernel.launch @dit_time_proj_b2(%t_emb, %w_tp, %b_tp, %t_mod) : (buffer, view<9216x1536xbf16>, view<9216xbf16>, buffer)
+    }
+    kernel.launch @dit_patch_embed_b2(%work, %stream, %w_pe, %b_pe, %x, %x0) : (buffer, buffer, view<1536x128xbf16>, view<1536xbf16>, buffer, buffer)
+  }
+
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %layers = index.constant 30 : index
+  scf.for %layer = [%c0 to %layers step %c1] unroll {
+    %l_off = index.scale %layer, %kv_layer_bytes : index, offset -> offset
+    %ck_off = index.add %off_ck_base, %l_off : offset
+    %cv_off = index.add %off_cv_base, %l_off : offset
+    %ck_all = buffer.view %stream[%ck_off] : buffer -> view<631578624xi8>
+    %cv_all = buffer.view %stream[%cv_off] : buffer -> view<631578624xi8>
+
+    %sst = command.parameter %weights, "blocks.{}.scale_shift_table"[%layer] : view<6x1536xbf16>
+    %w_q1 = command.parameter %weights, "blocks.{}.attn1.to_q.weight"[%layer] : view<1536x1536xbf16>
+    %b_q1 = command.parameter %weights, "blocks.{}.attn1.to_q.bias"[%layer] : view<1536xbf16>
+    %w_k1 = command.parameter %weights, "blocks.{}.attn1.to_k.weight"[%layer] : view<1536x1536xbf16>
+    %b_k1 = command.parameter %weights, "blocks.{}.attn1.to_k.bias"[%layer] : view<1536xbf16>
+    %w_v1 = command.parameter %weights, "blocks.{}.attn1.to_v.weight"[%layer] : view<1536x1536xbf16>
+    %b_v1 = command.parameter %weights, "blocks.{}.attn1.to_v.bias"[%layer] : view<1536xbf16>
+    %w_nq1 = command.parameter %weights, "blocks.{}.attn1.norm_q.weight"[%layer] : view<1536xbf16>
+    %w_nk1 = command.parameter %weights, "blocks.{}.attn1.norm_k.weight"[%layer] : view<1536xbf16>
+    %w_o1 = command.parameter %weights, "blocks.{}.attn1.to_out.0.weight"[%layer] : view<1536x1536xbf16>
+    %b_o1 = command.parameter %weights, "blocks.{}.attn1.to_out.0.bias"[%layer] : view<1536xbf16>
+
+    %w_n3 = command.parameter %weights, "blocks.{}.norm2.weight"[%layer] : view<1536xbf16>
+    %b_n3 = command.parameter %weights, "blocks.{}.norm2.bias"[%layer] : view<1536xbf16>
+    %w_q2 = command.parameter %weights, "blocks.{}.attn2.to_q.weight"[%layer] : view<1536x1536xbf16>
+    %b_q2 = command.parameter %weights, "blocks.{}.attn2.to_q.bias"[%layer] : view<1536xbf16>
+    %w_nq2 = command.parameter %weights, "blocks.{}.attn2.norm_q.weight"[%layer] : view<1536xbf16>
+    %w_o2 = command.parameter %weights, "blocks.{}.attn2.to_out.0.weight"[%layer] : view<1536x1536xbf16>
+    %b_o2 = command.parameter %weights, "blocks.{}.attn2.to_out.0.bias"[%layer] : view<1536xbf16>
+
+    %w_f0 = command.parameter %weights, "blocks.{}.ffn.net.0.proj.weight"[%layer] : view<8960x1536xbf16>
+    %b_f0 = command.parameter %weights, "blocks.{}.ffn.net.0.proj.bias"[%layer] : view<8960xbf16>
+    %w_f2 = command.parameter %weights, "blocks.{}.ffn.net.2.weight"[%layer] : view<1536x8960xbf16>
+    %b_f2 = command.parameter %weights, "blocks.{}.ffn.net.2.bias"[%layer] : view<1536xbf16>
+
+    kernel.launch @dit_adaln_1_b2(%x, %sst, %t_mod, %y) : (buffer, view<6x1536xbf16>, buffer, buffer)
+    command.concurrent {
+      command.serial {
+        kernel.launch @dit_linear_6016_1536_1536(%y, %w_q1, %b_q1, %q) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+        kernel.launch @dit_rms_rope_6016_1536(%q, %w_nq1, %work, %stream, %q) : (buffer, view<1536xbf16>, buffer, buffer, buffer)
+      }
+      command.serial {
+        kernel.launch @dit_linear_6016_1536_1536(%y, %w_k1, %b_k1, %k) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+        kernel.launch @dit_rms_rope_6016_1536(%k, %w_nk1, %work, %stream, %k) : (buffer, view<1536xbf16>, buffer, buffer, buffer)
+      }
+      kernel.launch @dit_linear_6016_1536_1536_vcol(%y, %w_v1, %b_v1, %v) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+    }
+    kernel.launch @dit_self_attn_b2(%q, %k, %v, %attn_ctx) : (buffer, buffer, buffer, buffer)
+    kernel.launch @dit_linear_6016_1536_1536(%attn_ctx, %w_o1, %b_o1, %proj) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+
+    kernel.launch @dit_gated_res1_ln_affine_b2(%x, %proj, %sst, %t_mod, %w_n3, %b_n3, %y) : (buffer, buffer, view<6x1536xbf16>, buffer, view<1536xbf16>, view<1536xbf16>, buffer)
+    kernel.launch @dit_linear_6016_1536_1536(%y, %w_q2, %b_q2, %q) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+    kernel.launch @dit_rms_6016_1536(%q, %w_nq2, %q) : (buffer, view<1536xbf16>, buffer)
+    kernel.launch @dit_cross_attn_b2(%q, %ck_all, %cv_all, %work, %attn_ctx) : (buffer, view<631578624xi8>, view<631578624xi8>, buffer, buffer)
+    kernel.launch @dit_linear_6016_1536_1536(%attn_ctx, %w_o2, %b_o2, %proj) : (buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+
+    kernel.launch @dit_res_add_adaln2_b2(%x, %proj, %sst, %t_mod, %y) : (buffer, buffer, view<6x1536xbf16>, buffer, buffer)
+    kernel.launch @dit_linear_6016_1536_8960_gelu(%y, %w_f0, %b_f0, %ffn_mid) : (buffer, view<8960x1536xbf16>, view<8960xbf16>, buffer)
+    kernel.launch @dit_linear_6016_8960_1536(%ffn_mid, %w_f2, %b_f2, %proj) : (buffer, view<1536x8960xbf16>, view<1536xbf16>, buffer)
+    kernel.launch @dit_gated_res_2_b2(%x, %proj, %sst, %t_mod) : (buffer, buffer, view<6x1536xbf16>, buffer)
+  }
+
+  kernel.launch @dit_save_res_b2(%work, %x, %x0, %stream) : (buffer, buffer, buffer, buffer)
+
+  kernel.launch @dit_head_adaln_b2(%x, %h_sst, %t_emb, %y) : (buffer, view<2x1536xbf16>, buffer, buffer)
+  kernel.launch @dit_linear_6016_1536_128(%y, %w_h, %b_h, %proj) : (buffer, view<128x1536xbf16>, view<128xbf16>, buffer)
+  kernel.launch @dit_cfg_euler_update_b2(%work, %proj, %stream) : (buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @stage_dit_tc_plan() launch(%weights: buffer, %work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %tc_t_bytes = index.constant 1228800 : offset
+  %tc_tm_bytes = index.constant 7372800 : offset
+  %tc_t1 = buffer.alloca<global> align(256) %tc_t_bytes : buffer
+  %tc_te = buffer.alloca<global> align(256) %tc_t_bytes : buffer
+  %tc_tm = buffer.alloca<global> align(256) %tc_tm_bytes : buffer
+
+  %w_tp = command.parameter %weights, "condition_embedder.time_proj.weight" : view<9216x1536xbf16>
+  %b_tp = command.parameter %weights, "condition_embedder.time_proj.bias" : view<9216xbf16>
+  %w_te1 = command.parameter %weights, "condition_embedder.time_embedder.linear_1.weight" : view<1536x256xbf16>
+  %b_te1 = command.parameter %weights, "condition_embedder.time_embedder.linear_1.bias" : view<1536xbf16>
+  %w_te2 = command.parameter %weights, "condition_embedder.time_embedder.linear_2.weight" : view<1536x1536xbf16>
+  %b_te2 = command.parameter %weights, "condition_embedder.time_embedder.linear_2.bias" : view<1536xbf16>
+
+  kernel.launch @dit_tc_lin1(%work, %w_te1, %b_te1, %tc_t1) : (buffer, view<1536x256xbf16>, view<1536xbf16>, buffer)
+  kernel.launch @dit_tc_lin2(%work, %tc_t1, %w_te2, %b_te2, %tc_te) : (buffer, buffer, view<1536x1536xbf16>, view<1536xbf16>, buffer)
+  kernel.launch @dit_tc_proj(%work, %tc_te, %w_tp, %b_tp, %tc_tm) : (buffer, buffer, view<9216x1536xbf16>, view<9216xbf16>, buffer)
+  kernel.launch @dit_tc_decide(%work, %tc_tm, %output) : (buffer, buffer, buffer)
+  command.return
+}

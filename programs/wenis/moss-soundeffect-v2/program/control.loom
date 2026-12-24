@@ -1,0 +1,607 @@
+type.decl import("hal", "buffer") @HalBuffer
+
+func.decl import("input") @encode(%text: buffer, %flags: i32, %capacity: i64) -> (buffer, i64)
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
+func.decl import("json") @unescape(%source: buffer, %offset: i64, %length: i64, %target: buffer, %target_offset: i64) -> (i64)
+func.decl import("json") @parse_i64(%source: buffer, %offset: i64, %length: i64) -> (i64)
+func.decl import("json") @parse_f64(%source: buffer, %offset: i64, %length: i64) -> (f64)
+func.decl import("runner") @execute_5(%stage: i32, %work: ptr<@HalBuffer>, %request: ptr<@HalBuffer>, %conditioning: ptr<@HalBuffer>, %stream: ptr<@HalBuffer>, %output: ptr<@HalBuffer>) -> (i64)
+func.decl import("runner") @feedback(%slot: i32, %source: ptr<@HalBuffer>, %offset: i64, %length: i64) -> (i64)
+
+func.def @buf_eq(%a: buffer, %b: buffer) -> (i1) {
+  %al = buffer.length %a
+  %bl = buffer.length %b
+  %same_len = index.cmp eq, %al, %bl : offset
+  %eq = scf.if %same_len -> (i1) {
+    %c0 = index.constant 0 : offset
+    %cmp = buffer.compare %a[%c0], %b[%c0], %al
+    %z32 = scalar.constant 0 : i32
+    %m = scalar.cmpi eq, %cmp, %z32 : i32
+    scf.yield %m : i1
+  } else {
+    %f = scalar.constant false : i1
+    scf.yield %f : i1
+  }
+  func.return %eq : i1
+}
+
+func.def @append_duration(%text: buffer, %tenths: i32) -> (buffer) {
+  %origin = index.constant 0 : offset
+  %tlen = buffer.length %text
+  %prefix = buffer.constant utf8(" duration: ") : buffer
+  %plen = buffer.length %prefix
+  %c10 = scalar.constant 10 : i32
+  %whole = scalar.divsi %tenths, %c10 : i32
+  %frac = scalar.remsi %tenths, %c10 : i32
+  %tens = scalar.divsi %whole, %c10 : i32
+  %ones = scalar.remsi %whole, %c10 : i32
+  %z32 = scalar.constant 0 : i32
+  %two_digits = scalar.cmpi sgt, %tens, %z32 : i32
+  %c48 = scalar.constant 48 : i32
+  %dot = scalar.constant 46 : i8
+  %chs = scalar.constant 115 : i8
+  %d_tens_32 = scalar.addi %tens, %c48 : i32
+  %d_ones_32 = scalar.addi %ones, %c48 : i32
+  %d_frac_32 = scalar.addi %frac, %c48 : i32
+  %d_tens = scalar.trunci %d_tens_32 : i32 to i8
+  %d_ones = scalar.trunci %d_ones_32 : i32 to i8
+  %d_frac = scalar.trunci %d_frac_32 : i32 to i8
+
+  %c4_off = index.constant 4 : offset
+  %c5_off = index.constant 5 : offset
+  %num_len = scf.select %two_digits, %c5_off, %c4_off : offset
+  %sum0 = index.add %tlen, %plen : offset
+  %total_len = index.add %sum0, %num_len : offset
+  %out = buffer.alloca<private> align(1) %total_len : buffer
+  buffer.copy %text[%origin], %out[%origin], %tlen
+  buffer.copy %prefix[%origin], %out[%tlen], %plen
+  scf.if %two_digits {
+    %v = buffer.view %out[%sum0] : buffer -> view<5xi8>
+    view.store %d_tens, %v[0] : i8, view<5xi8>
+    view.store %d_ones, %v[1] : i8, view<5xi8>
+    view.store %dot, %v[2] : i8, view<5xi8>
+    view.store %d_frac, %v[3] : i8, view<5xi8>
+    view.store %chs, %v[4] : i8, view<5xi8>
+  } else {
+    %v = buffer.view %out[%sum0] : buffer -> view<4xi8>
+    view.store %d_ones, %v[0] : i8, view<4xi8>
+    view.store %dot, %v[1] : i8, view<4xi8>
+    view.store %d_frac, %v[2] : i8, view<4xi8>
+    view.store %chs, %v[3] : i8, view<4xi8>
+  }
+  func.return %out : buffer
+}
+
+func.def public @prepare_request(%model: buffer, %text: buffer, %voice: buffer, %instructions: buffer, %seed: i64, %speed: f32) -> (buffer, buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c512 = index.constant 512 : index
+
+  %def_sec = scalar.constant 10.0 : f64
+  %def_steps = scalar.constant 100 : i32
+  %def_cfg = scalar.constant 4.0 : f32
+  %def_shift = scalar.constant 5.0 : f32
+  %empty_buf = buffer.constant utf8("") : buffer
+  %def_app_dur = scalar.constant 1 : i32
+  %def_tc = scalar.constant 0.0 : f32
+
+  %inst_len = buffer.length %instructions
+  %has_inst = index.cmp ugt, %inst_len, %origin : offset
+  %sec_f64, %steps_i32, %cfg_f32, %shift_f32, %neg_buf, %app_dur, %tc_f32 = scf.if %has_inst -> (f64, i32, f32, f32, buffer, i32, f32) {
+    %fields, %jtype, %count = func.call @members(%instructions) : (buffer) -> (buffer, i32, i64)
+    %obj_kind = scalar.constant 2 : i32
+    %is_obj = scalar.cmpi eq, %jtype, %obj_kind : i32
+    %r_sec, %r_st, %r_cfg, %r_sh, %r_neg, %r_ad, %r_tc = scf.if %is_obj -> (f64, i32, f32, f32, buffer, i32, f32) {
+      %bounded = scalar.assume %count [range(%count, 0, 128)] : i64
+      %extent = index.cast %bounded : i64 to index
+      %records = buffer.view %fields[%origin] : buffer -> view<[%extent]x5xi64>
+      %storage = buffer.alloca<private> align(1) %inst_len : buffer
+      %z64 = scalar.constant 0 : i64
+      %t_str = scalar.constant 0 : i64
+      %t_true = scalar.constant 4 : i64
+      %t_false = scalar.constant 5 : i64
+      %one32 = scalar.constant 1 : i32
+      %zero32 = scalar.constant 0 : i32
+      %k_sec = buffer.constant utf8("seconds") : buffer
+      %k_dur = buffer.constant utf8("duration") : buffer
+      %k_steps = buffer.constant utf8("steps") : buffer
+      %k_ninf = buffer.constant utf8("num_inference_steps") : buffer
+      %k_cfg = buffer.constant utf8("cfg_scale") : buffer
+      %k_guid = buffer.constant utf8("guidance_scale") : buffer
+      %k_shift = buffer.constant utf8("sigma_shift") : buffer
+      %k_sh2 = buffer.constant utf8("shift") : buffer
+      %k_neg = buffer.constant utf8("negative_prompt") : buffer
+      %k_ad = buffer.constant utf8("append_duration_suffix") : buffer
+      %k_tc0 = buffer.constant utf8("tea_cache_l1_thresh") : buffer
+      %k_tc1 = buffer.constant utf8("tea_cache") : buffer
+      %o_sec, %o_st, %o_cfg, %o_sh, %o_neg, %o_ad, %o_tc = scf.for %i = [%c0 to %extent step %c1](%p_sec = %def_sec : f64, %p_st = %def_steps : i32, %p_cfg = %def_cfg : f32, %p_sh = %def_shift : f32, %p_neg = %empty_buf : buffer, %p_ad = %def_app_dur : i32, %p_tc = %def_tc : f32) -> (f64, i32, f32, f32, buffer, i32, f32) {
+        %kb = view.load %records[%i, 0] : view<[%extent]x5xi64> -> i64
+        %kl = view.load %records[%i, 1] : view<[%extent]x5xi64> -> i64
+        %vb = view.load %records[%i, 2] : view<[%extent]x5xi64> -> i64
+        %vl = view.load %records[%i, 3] : view<[%extent]x5xi64> -> i64
+        %vt = view.load %records[%i, 4] : view<[%extent]x5xi64> -> i64
+        %used = func.call @unescape(%instructions, %kb, %kl, %storage, %z64) : (buffer, i64, i64, buffer, i64) -> (i64)
+        %bu = scalar.assume %used [range(%used, 0, 9223372036854775807)] : i64
+        %klen = index.cast %bu : i64 to offset
+        %key = buffer.alloca<private> align(1) %klen : buffer
+        buffer.copy %storage[%origin], %key[%origin], %klen
+
+        %m_sec0 = func.call @buf_eq(%key, %k_sec) : (buffer, buffer) -> (i1)
+        %m_sec1 = func.call @buf_eq(%key, %k_dur) : (buffer, buffer) -> (i1)
+        %m_sec = scalar.ori %m_sec0, %m_sec1 : i1
+        %m_st0 = func.call @buf_eq(%key, %k_steps) : (buffer, buffer) -> (i1)
+        %m_st1 = func.call @buf_eq(%key, %k_ninf) : (buffer, buffer) -> (i1)
+        %m_st = scalar.ori %m_st0, %m_st1 : i1
+        %m_cfg0 = func.call @buf_eq(%key, %k_cfg) : (buffer, buffer) -> (i1)
+        %m_cfg1 = func.call @buf_eq(%key, %k_guid) : (buffer, buffer) -> (i1)
+        %m_cfg = scalar.ori %m_cfg0, %m_cfg1 : i1
+        %m_sh0 = func.call @buf_eq(%key, %k_shift) : (buffer, buffer) -> (i1)
+        %m_sh1 = func.call @buf_eq(%key, %k_sh2) : (buffer, buffer) -> (i1)
+        %m_sh = scalar.ori %m_sh0, %m_sh1 : i1
+        %m_neg0 = func.call @buf_eq(%key, %k_neg) : (buffer, buffer) -> (i1)
+        %is_str = scalar.cmpi eq, %vt, %t_str : i64
+        %m_neg = scalar.andi %m_neg0, %is_str : i1
+        %m_ad = func.call @buf_eq(%key, %k_ad) : (buffer, buffer) -> (i1)
+        %m_tc0 = func.call @buf_eq(%key, %k_tc0) : (buffer, buffer) -> (i1)
+        %m_tc1 = func.call @buf_eq(%key, %k_tc1) : (buffer, buffer) -> (i1)
+        %m_tc = scalar.ori %m_tc0, %m_tc1 : i1
+
+        %n_sec = scf.if %m_sec -> (f64) {
+          %v = func.call @parse_f64(%instructions, %vb, %vl) : (buffer, i64, i64) -> (f64)
+          scf.yield %v : f64
+        } else {
+          scf.yield %p_sec : f64
+        }
+        %n_st = scf.if %m_st -> (i32) {
+          %v64 = func.call @parse_i64(%instructions, %vb, %vl) : (buffer, i64, i64) -> (i64)
+          %v32 = scalar.trunci %v64 : i64 to i32
+          scf.yield %v32 : i32
+        } else {
+          scf.yield %p_st : i32
+        }
+        %n_cfg = scf.if %m_cfg -> (f32) {
+          %v = func.call @parse_f64(%instructions, %vb, %vl) : (buffer, i64, i64) -> (f64)
+          %vf = scalar.fptrunc %v : f64 to f32
+          scf.yield %vf : f32
+        } else {
+          scf.yield %p_cfg : f32
+        }
+        %n_sh = scf.if %m_sh -> (f32) {
+          %v = func.call @parse_f64(%instructions, %vb, %vl) : (buffer, i64, i64) -> (f64)
+          %vf = scalar.fptrunc %v : f64 to f32
+          scf.yield %vf : f32
+        } else {
+          scf.yield %p_sh : f32
+        }
+        %n_neg = scf.if %m_neg -> (buffer) {
+          %uv = func.call @unescape(%instructions, %vb, %vl, %storage, %z64) : (buffer, i64, i64, buffer, i64) -> (i64)
+          %uv_b = scalar.assume %uv [range(%uv, 0, 9223372036854775807)] : i64
+          %vlen = index.cast %uv_b : i64 to offset
+          %nbuf = buffer.alloca<private> align(1) %vlen : buffer
+          buffer.copy %storage[%origin], %nbuf[%origin], %vlen
+          scf.yield %nbuf : buffer
+        } else {
+          scf.yield %p_neg : buffer
+        }
+        %n_ad = scf.if %m_ad -> (i32) {
+          %is_t = scalar.cmpi eq, %vt, %t_true : i64
+          %is_f = scalar.cmpi eq, %vt, %t_false : i64
+          %v0 = scf.select %is_t, %one32, %p_ad : i32
+          %v1 = scf.select %is_f, %zero32, %v0 : i32
+          scf.yield %v1 : i32
+        } else {
+          scf.yield %p_ad : i32
+        }
+        %n_tc = scf.if %m_tc -> (f32) {
+          %v = func.call @parse_f64(%instructions, %vb, %vl) : (buffer, i64, i64) -> (f64)
+          %vf = scalar.fptrunc %v : f64 to f32
+          scf.yield %vf : f32
+        } else {
+          scf.yield %p_tc : f32
+        }
+        scf.yield %n_sec, %n_st, %n_cfg, %n_sh, %n_neg, %n_ad, %n_tc : f64, i32, f32, f32, buffer, i32, f32
+      }
+      scf.yield %o_sec, %o_st, %o_cfg, %o_sh, %o_neg, %o_ad, %o_tc : f64, i32, f32, f32, buffer, i32, f32
+    } else {
+      scf.yield %def_sec, %def_steps, %def_cfg, %def_shift, %empty_buf, %def_app_dur, %def_tc : f64, i32, f32, f32, buffer, i32, f32
+    }
+    scf.yield %r_sec, %r_st, %r_cfg, %r_sh, %r_neg, %r_ad, %r_tc : f64, i32, f32, f32, buffer, i32, f32
+  } else {
+    scf.yield %def_sec, %def_steps, %def_cfg, %def_shift, %empty_buf, %def_app_dur, %def_tc : f64, i32, f32, f32, buffer, i32, f32
+  }
+
+  %min_sec = scalar.constant 0.5 : f64
+  %max_sec = scalar.constant 30.0 : f64
+  %sec0 = scalar.maxnumf %sec_f64, %min_sec : f64
+  %sec = scalar.minnumf %sec0, %max_sec : f64
+  %c1_i32 = scalar.constant 1 : i32
+  %c200_i32 = scalar.constant 200 : i32
+  %st0 = scalar.maxsi %steps_i32, %c1_i32 : i32
+  %steps = scalar.minsi %st0, %c200_i32 : i32
+  %zf32 = scalar.constant 0.0 : f32
+  %tc_clamped = scalar.maxnumf %tc_f32, %zf32 : f32
+
+  %ten_f = scalar.constant 10.0 : f64
+  %half_f = scalar.constant 0.5 : f64
+  %sr_f = scalar.constant 48000.0 : f64
+  %t_mul = scalar.mulf %sec, %ten_f : f64
+  %t_raw = scalar.addf %t_mul, %half_f : f64
+  %tenths = scalar.fptosi %t_raw : f64 to i32
+  %s_mul = scalar.mulf %sec, %sr_f : f64
+  %s_raw = scalar.addf %s_mul, %half_f : f64
+  %ts_raw = scalar.fptosi %s_raw : f64 to i32
+  %max_samp = scalar.constant 1440000 : i32
+  %target_samples = scalar.minsi %ts_raw, %max_samp : i32
+
+  %z32 = scalar.constant 0 : i32
+  %do_app = scalar.cmpi ne, %app_dur, %z32 : i32
+  %formatted = scf.if %do_app -> (buffer) {
+    %f = func.call @append_duration(%text, %tenths) : (buffer, i32) -> (buffer)
+    scf.yield %f : buffer
+  } else {
+    scf.yield %text : buffer
+  }
+  %cap = scalar.constant 512 : i64
+  %flags = scalar.constant 0 : i32
+  %ids_buf, %count64 = func.call @encode(%formatted, %flags, %cap) : (buffer, i32, i64) -> (buffer, i64)
+  %c0_i64 = scalar.constant 0 : i64
+  %nonempty = scalar.cmpi ugt, %count64, %c0_i64 : i64
+  %ok32 = scalar.extui %nonempty : i1 to i32
+  %err = buffer.constant utf8("prompt tokenized to zero tokens") : buffer
+  func.call @require(%ok32, %err) : (i32, buffer)
+
+  %bounded64 = scalar.minui %count64, %cap : i64
+  %count = index.cast %bounded64 : i64 to index
+  %req_bytes = index.constant 5152 : offset
+  %payload = buffer.alloca<private> align(16) %req_bytes : buffer
+  buffer.fill %z32, %payload[%origin], %req_bytes : i32
+  %ids_out = buffer.view %payload[%origin] : buffer -> view<512xi32>
+  %mask_off = index.constant 2048 : offset
+  %mask_out = buffer.view %payload[%mask_off] : buffer -> view<512xi8>
+  %seed_off = index.constant 2560 : offset
+  %seed_out = buffer.view %payload[%seed_off] : buffer -> view<1xi64>
+  %has_neg_off = index.constant 2568 : offset
+  %has_neg_out = buffer.view %payload[%has_neg_off] : buffer -> view<1xi32>
+  %neg_ids_off = index.constant 2576 : offset
+  %neg_ids_out = buffer.view %payload[%neg_ids_off] : buffer -> view<512xi32>
+  %neg_mask_off = index.constant 4624 : offset
+  %neg_mask_out = buffer.view %payload[%neg_mask_off] : buffer -> view<512xi8>
+  %ids_in = buffer.view %ids_buf[%origin] : buffer -> view<[%count]xi32>
+
+  %pad_id = scalar.constant 151643 : i32
+  %one8 = scalar.constant 1 : i8
+  %zero8 = scalar.constant 0 : i8
+  scf.for %i = [%c0 to %c512 step %c1] {
+    %valid = index.cmp ult, %i, %count : index
+    scf.if %valid {
+      %tok = view.load %ids_in[%i] : view<[%count]xi32> -> i32
+      view.store %tok, %ids_out[%i] : i32, view<512xi32>
+      view.store %one8, %mask_out[%i] : i8, view<512xi8>
+    } else {
+      view.store %pad_id, %ids_out[%i] : i32, view<512xi32>
+      view.store %zero8, %mask_out[%i] : i8, view<512xi8>
+    }
+  }
+  view.store %seed, %seed_out[0] : i64, view<1xi64>
+
+  %neg_len = buffer.length %neg_buf
+  %neg_nonempty = index.cmp ugt, %neg_len, %origin : offset
+  %has_neg = scf.if %neg_nonempty -> (i32) {
+    %nids_buf, %ncount64 = func.call @encode(%neg_buf, %flags, %cap) : (buffer, i32, i64) -> (buffer, i64)
+    %nhas = scalar.cmpi ugt, %ncount64, %c0_i64 : i64
+    %flag = scf.if %nhas -> (i32) {
+      %nb64 = scalar.minui %ncount64, %cap : i64
+      %ncount = index.cast %nb64 : i64 to index
+      %nids_in = buffer.view %nids_buf[%origin] : buffer -> view<[%ncount]xi32>
+      scf.for %i = [%c0 to %c512 step %c1] {
+        %valid = index.cmp ult, %i, %ncount : index
+        scf.if %valid {
+          %tok = view.load %nids_in[%i] : view<[%ncount]xi32> -> i32
+          view.store %tok, %neg_ids_out[%i] : i32, view<512xi32>
+          view.store %one8, %neg_mask_out[%i] : i8, view<512xi8>
+        } else {
+          view.store %pad_id, %neg_ids_out[%i] : i32, view<512xi32>
+          view.store %zero8, %neg_mask_out[%i] : i8, view<512xi8>
+        }
+      }
+      scf.yield %c1_i32 : i32
+    } else {
+      scf.yield %z32 : i32
+    }
+    scf.yield %flag : i32
+  } else {
+    scf.yield %z32 : i32
+  }
+  view.store %has_neg, %has_neg_out[0] : i32, view<1xi32>
+
+  %st_bytes = index.constant 256 : offset
+  %state = buffer.alloca<private> align(4) %st_bytes : buffer
+  buffer.fill %z32, %state[%origin], %st_bytes : i32
+  %st_v = buffer.view %state[%origin] : buffer -> view<64xi32>
+  %st_f = buffer.view %state[%origin] : buffer -> view<64xf32>
+  view.store %z32, %st_v[0] : i32, view<64xi32>
+  view.store %z32, %st_v[1] : i32, view<64xi32>
+  view.store %steps, %st_v[2] : i32, view<64xi32>
+  view.store %z32, %st_v[3] : i32, view<64xi32>
+  view.store %target_samples, %st_v[4] : i32, view<64xi32>
+  view.store %cfg_f32, %st_f[5] : f32, view<64xf32>
+  view.store %shift_f32, %st_f[6] : f32, view<64xf32>
+  view.store %has_neg, %st_v[7] : i32, view<64xi32>
+  view.store %tc_clamped, %st_f[8] : f32, view<64xf32>
+  func.return %state, %payload : buffer, buffer
+}
+
+func.def public @prepare_work(%model: buffer, %state: buffer) -> (buffer, i64, i64) {
+  %origin = index.constant 0 : offset
+  %st_v = buffer.view %state[%origin] : buffer -> view<64xi32>
+  %st_f = buffer.view %state[%origin] : buffer -> view<64xf32>
+  %phase = view.load %st_v[0] : view<64xi32> -> i32
+  %step = view.load %st_v[1] : view<64xi32> -> i32
+  %total = view.load %st_v[2] : view<64xi32> -> i32
+  %emitted = view.load %st_v[3] : view<64xi32> -> i32
+  %target = view.load %st_v[4] : view<64xi32> -> i32
+  %cfg = view.load %st_f[5] : view<64xf32> -> f32
+  %shift = view.load %st_f[6] : view<64xf32> -> f32
+  %tc_thresh = view.load %st_f[8] : view<64xf32> -> f32
+
+  %w_bytes = index.constant 64 : offset
+  %work = buffer.alloca<private> align(16) %w_bytes : buffer
+  %zero32 = scalar.constant 0 : i32
+  buffer.fill %zero32, %work[%origin], %w_bytes : i32
+  %wf = buffer.view %work[%origin] : buffer -> view<16xf32>
+  %wi = buffer.view %work[%origin] : buffer -> view<16xi32>
+
+  %c1_i32 = scalar.constant 1 : i32
+  %c2_i32 = scalar.constant 2 : i32
+  %c3_i32 = scalar.constant 3 : i32
+  %c4_i32 = scalar.constant 4 : i32
+  %is_emit = scalar.cmpi eq, %phase, %c4_i32 : i32
+  scf.if %is_emit {
+    %rem = scalar.subi %target, %emitted : i32
+    %chunk_max = scalar.constant 48000 : i32
+    %cnt = scalar.minsi %rem, %chunk_max : i32
+    view.store %emitted, %wi[0] : i32, view<16xi32>
+    view.store %cnt, %wi[1] : i32, view<16xi32>
+    view.store %phase, %wi[3] : i32, view<16xi32>
+  } else {
+    %is_vae = scalar.cmpi eq, %phase, %c3_i32 : i32
+    scf.if %is_vae {
+      %c959 = scalar.constant 959 : i32
+      %c960 = scalar.constant 960 : i32
+      %c16 = scalar.constant 16 : i32
+      %c1500 = scalar.constant 1500 : i32
+      %t_num = scalar.addi %target, %c959 : i32
+      %t_base = scalar.divsi %t_num, %c960 : i32
+      %t_halo = scalar.addi %t_base, %c16 : i32
+      %t0_frames = scalar.minsi %t_halo, %c1500 : i32
+      view.store %t0_frames, %wi[0] : i32, view<16xi32>
+      view.store %phase, %wi[3] : i32, view<16xi32>
+    } else {
+      %c8_i32 = scalar.constant 8 : i32
+      %is_tc_plan = scalar.cmpi eq, %phase, %c8_i32 : i32
+      scf.if %is_tc_plan {
+        view.store %total, %wi[0] : i32, view<16xi32>
+        view.store %shift, %wf[1] : f32, view<16xf32>
+        view.store %tc_thresh, %wf[2] : f32, view<16xf32>
+        view.store %phase, %wi[3] : i32, view<16xi32>
+      } else {
+        %step_f = scalar.sitofp %step : i32 to f32
+        %step1 = scalar.addi %step, %c1_i32 : i32
+        %step1_f = scalar.sitofp %step1 : i32 to f32
+        %tot_f = scalar.sitofp %total : i32 to f32
+        %one = scalar.constant 1.0 : f32
+        %s_m1 = scalar.subf %shift, %one : f32
+        %c1000 = scalar.constant 1000.0 : f32
+
+        %r0 = scalar.divf %step_f, %tot_f : f32
+        %u0 = scalar.subf %one, %r0 : f32
+        %n0 = scalar.mulf %shift, %u0 : f32
+        %d0a = scalar.mulf %s_m1, %u0 : f32
+        %d0 = scalar.addf %one, %d0a : f32
+        %sig0 = scalar.divf %n0, %d0 : f32
+
+        %r1 = scalar.divf %step1_f, %tot_f : f32
+        %u1 = scalar.subf %one, %r1 : f32
+        %n1 = scalar.mulf %shift, %u1 : f32
+        %d1a = scalar.mulf %s_m1, %u1 : f32
+        %d1 = scalar.addf %one, %d1a : f32
+        %sig1 = scalar.divf %n1, %d1 : f32
+
+        %ts = scalar.mulf %sig0, %c1000 : f32
+        %dt = scalar.subf %sig1, %sig0 : f32
+        %zf = scalar.constant 0.0 : f32
+        %tc_on = scalar.cmpf ogt, %tc_thresh, %zf : f32
+        %is_full_dit = scalar.cmpi eq, %phase, %c2_i32 : i32
+        %do_save = scalar.andi %tc_on, %is_full_dit : i1
+        %save32 = scalar.extui %do_save : i1 to i32
+        view.store %ts, %wf[0] : f32, view<16xf32>
+        view.store %dt, %wf[1] : f32, view<16xf32>
+        view.store %cfg, %wf[2] : f32, view<16xf32>
+        view.store %phase, %wi[3] : i32, view<16xi32>
+        view.store %save32, %wi[4] : i32, view<16xi32>
+      }
+    }
+  }
+
+  %is_dit = scalar.cmpi eq, %phase, %c2_i32 : i32
+  %u1 = scalar.constant 1 : i64
+  %u2 = scalar.constant 2 : i64
+  %units = scf.select %is_dit, %u1, %u2 : i64
+  %tag = scalar.extui %phase : i32 to i64
+  func.return %work, %units, %tag : buffer, i64, i64
+}
+
+func.def public @prepare_batch(%model: buffer, %tags: buffer, %ranges: buffer, %packed: buffer) -> (buffer, buffer) {
+  %origin = index.constant 0 : offset
+  %c24 = index.constant 24 : index
+  %c64_off = index.constant 64 : offset
+  %c128_off = index.constant 128 : offset
+  %rlen = buffer.length %ranges
+  %rlen_i = index.cast %rlen : offset to index
+  %cnt_raw = index.div %rlen_i, %c24 : index
+  %cnt = index.assume %cnt_raw [ge(%cnt_raw, 1), le(%cnt_raw, 2)] : index
+  %rv = buffer.view %ranges[%origin] : buffer -> view<[%cnt]x3xi64>
+
+  %payload = buffer.alloca<private> align(16) %c128_off : buffer
+  %z32 = scalar.constant 0 : i32
+  buffer.fill %z32, %payload[%origin], %c128_off : i32
+
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %row0_64 = view.load %rv[%c0, 0] : view<[%cnt]x3xi64> -> i64
+  %off0_raw = view.load %rv[%c0, 1] : view<[%cnt]x3xi64> -> i64
+  %off0_64 = scalar.assume %off0_raw [range(%off0_raw, 0, 256)] : i64
+  %off0 = index.cast %off0_64 : i64 to offset
+  buffer.copy %packed[%off0], %payload[%origin], %c64_off
+  %pv = buffer.view %payload[%origin] : buffer -> view<32xi32>
+  %row0_32 = scalar.trunci %row0_64 : i64 to i32
+  %cnt_32 = index.cast %cnt : index to i32
+  %st0 = view.load %pv[3] : view<32xi32> -> i32
+  view.store %row0_32, %pv[5] : i32, view<32xi32>
+  view.store %cnt_32, %pv[6] : i32, view<32xi32>
+
+  %is_b2 = index.cmp eq, %cnt, %c2 : index
+  %c7_i32 = scalar.constant 7 : i32
+  %disp_stage = scf.select %is_b2, %c7_i32, %st0 : i32
+  view.store %disp_stage, %pv[7] : i32, view<32xi32>
+
+  scf.if %is_b2 {
+    %row1_64 = view.load %rv[%c1, 0] : view<[%cnt]x3xi64> -> i64
+    %off1_raw = view.load %rv[%c1, 1] : view<[%cnt]x3xi64> -> i64
+    %off1_64 = scalar.assume %off1_raw [range(%off1_raw, 0, 256)] : i64
+    %off1 = index.cast %off1_64 : i64 to offset
+    buffer.copy %packed[%off1], %payload[%c64_off], %c64_off
+    %row1_32 = scalar.trunci %row1_64 : i64 to i32
+    view.store %row1_32, %pv[21] : i32, view<32xi32>
+  }
+  func.return %payload, %payload : buffer, buffer
+}
+
+func.def public @generate(%plan: buffer, %work: ptr<@HalBuffer>, %request: ptr<@HalBuffer>, %conditioning: ptr<@HalBuffer>, %stream: ptr<@HalBuffer>, %output: ptr<@HalBuffer>) {
+  %origin = index.constant 0 : offset
+  %wi = buffer.view %plan[%origin] : buffer -> view<32xi32>
+  %stage = view.load %wi[7] : view<32xi32> -> i32
+  %exec = func.call @execute_5(%stage, %work, %request, %conditioning, %stream, %output) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+  %c4 = scalar.constant 4 : i32
+  %c8 = scalar.constant 8 : i32
+  %c0 = scalar.constant 0 : i32
+  %b0 = scalar.constant 0 : i64
+  %is_tc = scalar.cmpi eq, %stage, %c8 : i32
+  scf.if %is_tc {
+    %c200 = scalar.constant 200 : i64
+    %fb8 = func.call @feedback(%c0, %output, %b0, %c200) : (i32, ptr<@HalBuffer>, i64, i64) -> (i64)
+  }
+  %is_emit = scalar.cmpi eq, %stage, %c4 : i32
+  scf.if %is_emit {
+    %cnt32 = view.load %wi[1] : view<32xi32> -> i32
+    %cnt64 = scalar.extui %cnt32 : i32 to i64
+    %c4_i64 = scalar.constant 4 : i64
+    %len = scalar.muli %cnt64, %c4_i64 : i64
+    %fb4 = func.call @feedback(%c0, %output, %b0, %len) : (i32, ptr<@HalBuffer>, i64, i64) -> (i64)
+  }
+  func.return
+}
+
+func.def public @complete(%model: buffer, %state: buffer, %plan: buffer, %ordinal: i64, %feedback: buffer) -> (i64, i64, i64, i32) {
+  %origin = index.constant 0 : offset
+  %st_v = buffer.view %state[%origin] : buffer -> view<64xi32>
+  %st_f = buffer.view %state[%origin] : buffer -> view<64xf32>
+  %phase = view.load %st_v[0] : view<64xi32> -> i32
+  %step = view.load %st_v[1] : view<64xi32> -> i32
+  %total = view.load %st_v[2] : view<64xi32> -> i32
+  %emitted = view.load %st_v[3] : view<64xi32> -> i32
+  %target = view.load %st_v[4] : view<64xi32> -> i32
+  %has_neg = view.load %st_v[7] : view<64xi32> -> i32
+  %tc_thresh = view.load %st_f[8] : view<64xf32> -> f32
+
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %c2 = scalar.constant 2 : i32
+  %c3 = scalar.constant 3 : i32
+  %c4 = scalar.constant 4 : i32
+  %c5 = scalar.constant 5 : i32
+  %c6 = scalar.constant 6 : i32
+  %c8 = scalar.constant 8 : i32
+  %z64 = scalar.constant 0 : i64
+  %zf = scalar.constant 0.0 : f32
+
+  %is_p0 = scalar.cmpi eq, %phase, %c0 : i32
+  %is_p5 = scalar.cmpi eq, %phase, %c5 : i32
+  %is_p1 = scalar.cmpi eq, %phase, %c1 : i32
+  %is_p8 = scalar.cmpi eq, %phase, %c8 : i32
+  %is_p2 = scalar.cmpi eq, %phase, %c2 : i32
+  %is_p6 = scalar.cmpi eq, %phase, %c6 : i32
+  %is_dit = scalar.ori %is_p2, %is_p6 : i1
+  %is_p3 = scalar.cmpi eq, %phase, %c3 : i32
+
+  %pos, %frames, %done = scf.if %is_p0 -> (i64, i64, i32) {
+    %use_neg = scalar.cmpi ne, %has_neg, %c0 : i32
+    %next_p = scf.select %use_neg, %c5, %c1 : i32
+    view.store %next_p, %st_v[0] : i32, view<64xi32>
+    scf.yield %z64, %z64, %c0 : i64, i64, i32
+  } else {
+    %r5p, %r5f, %r5d = scf.if %is_p5 -> (i64, i64, i32) {
+      view.store %c1, %st_v[0] : i32, view<64xi32>
+      scf.yield %z64, %z64, %c0 : i64, i64, i32
+    } else {
+      %r1p, %r1f, %r1d = scf.if %is_p1 -> (i64, i64, i32) {
+        %use_tc = scalar.cmpf ogt, %tc_thresh, %zf : f32
+        %next_p = scf.select %use_tc, %c8, %c2 : i32
+        view.store %next_p, %st_v[0] : i32, view<64xi32>
+        scf.yield %z64, %z64, %c0 : i64, i64, i32
+      } else {
+        %r8p, %r8f, %r8d = scf.if %is_p8 -> (i64, i64, i32) {
+          %sk_off = index.constant 48 : offset
+          %c200_off = index.constant 200 : offset
+          buffer.copy %feedback[%origin], %state[%sk_off], %c200_off
+          view.store %c2, %st_v[0] : i32, view<64xi32>
+          scf.yield %z64, %z64, %c0 : i64, i64, i32
+        } else {
+          %r2p, %r2f, %r2d = scf.if %is_dit -> (i64, i64, i32) {
+            %next_step = scalar.addi %step, %c1 : i32
+            view.store %next_step, %st_v[1] : i32, view<64xi32>
+            %done_dit = scalar.cmpi sge, %next_step, %total : i32
+            scf.if %done_dit {
+              view.store %c3, %st_v[0] : i32, view<64xi32>
+            } else {
+              %sk_off = index.constant 48 : offset
+              %sk_v = buffer.view %state[%sk_off] : buffer -> view<200xi8>
+              %ns_b = scalar.assume %next_step [range(%next_step, 0, 199)] : i32
+              %ns_idx = index.cast %ns_b : i32 to index
+              %sk8 = view.load %sk_v[%ns_idx] : view<200xi8> -> i8
+              %z8 = scalar.constant 0 : i8
+              %do_sk = scalar.cmpi ne, %sk8, %z8 : i8
+              %np = scf.select %do_sk, %c6, %c2 : i32
+              view.store %np, %st_v[0] : i32, view<64xi32>
+            }
+            scf.yield %z64, %z64, %c0 : i64, i64, i32
+          } else {
+            %r3p, %r3f, %r3d = scf.if %is_p3 -> (i64, i64, i32) {
+              view.store %c4, %st_v[0] : i32, view<64xi32>
+              scf.yield %z64, %z64, %c0 : i64, i64, i32
+            } else {
+              %wi = buffer.view %plan[%origin] : buffer -> view<32xi32>
+              %cnt32 = view.load %wi[1] : view<32xi32> -> i32
+              %next_em = scalar.addi %emitted, %cnt32 : i32
+              view.store %next_em, %st_v[3] : i32, view<64xi32>
+              %eof_b = scalar.cmpi sge, %next_em, %target : i32
+              %eof = scalar.extui %eof_b : i1 to i32
+              %pos64 = scalar.extui %emitted : i32 to i64
+              %cnt64 = scalar.extui %cnt32 : i32 to i64
+              scf.yield %pos64, %cnt64, %eof : i64, i64, i32
+            }
+            scf.yield %r3p, %r3f, %r3d : i64, i64, i32
+          }
+          scf.yield %r2p, %r2f, %r2d : i64, i64, i32
+        }
+        scf.yield %r8p, %r8f, %r8d : i64, i64, i32
+      }
+      scf.yield %r1p, %r1f, %r1d : i64, i64, i32
+    }
+    scf.yield %r5p, %r5f, %r5d : i64, i64, i32
+  }
+  func.return %pos, %z64, %frames, %done : i64, i64, i64, i32
+}
