@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "program": "wenis/ace-music-v1-flash",
+  "authors": [
+    {
+      "github": "wenis"
+    }
+  ],
+  "license": "Apache-2.0",
+  "derived_from": [
+    {
+      "source": "https://github.com/ACE-Music/ACE-Music-V1-Flash",
+      "revision": "afebd8e1a46378b3cf661849b1fb47bd37fe2d14",
+      "license": "Apache-2.0",
+      "changes": "Architecture reference for the looped Qwen3.5-2B LM, dual Qwen3.5-0.8B text encoders, 2B bidirectional flow DiT (16-NFE AB3), and EAR_VAE2 48 kHz stereo spectral decoder."
+    }
+  ],
+  "weights": [
+    {
+      "repository": "ACE-Music/ACE-Music-V1-Flash",
+      "revision": "24af681c6be59f85cca8213a898de2e0b854ea04",
+      "license": "ACE Music v1 Flash Community License Agreement"
+    }
+  ],
+  "third_party_files": [],
+  "loom_version": "0.3.0",
+  "tested_with": "halogen-flash-server 0.24.1-rc2 (speech v1, 48 kHz stereo WAV/PCM, instrumental & vocal songs up to 4 min, gfx1151)"
+}

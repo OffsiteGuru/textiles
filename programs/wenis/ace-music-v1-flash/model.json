@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "model": {
+    "id": "wenis/ace-music-v1-flash",
+    "name": "ACE Music V1 Flash"
+  },
+  "origins": {
+    "checkpoint": {
+      "kind": "hf",
+      "repository": "ACE-Music/ACE-Music-V1-Flash",
+      "revision": "24af681c6be59f85cca8213a898de2e0b854ea04"
+    }
+  },
+  "programs": {
+    "source": {
+      "inputs": [
+        {
+          "path": "program/prepare.loom",
+          "data": [
+            "program/weights.loom"
+          ]
+        },
+        "program/control.loom",
+        "program/service.loom"
+      ],
+      "libraries": [
+        "program/qwen35_kernels.loom",
+        "program/spec_decoder.loom",
+        "program/dit_stages.loom",
+        "program/lm_stages.loom",
+        "program/pipeline_stages.loom"
+      ]
+    }
+  },
+  "services": {
+    "speech": {
+      "kind": "speech",
+      "version": 1
+    }
+  },
+  "variants": {
+    "default": {
+      "services": {
+        "speech": {
+          "programs": [
+            "source"
+          ],
+          "tokenizers": {
+            "prompt": {
+              "path": "weights/lm/tokenizer.json",
+              "format": "huggingface-json"
+            }
+          },
+          "parameters": {
+            "lm": {
+              "files": [
+                {
+                  "path": "weights/lm/model.safetensors",
+                  "format": "safetensors"
+                },
+                {
+                  "path": "weights/lm/loop/weights.safetensors",
+                  "format": "safetensors"
+                }
+              ]
+            },
+            "dit": {
+              "files": [
+                {
+                  "path": "weights/dit/weights.safetensors",
+                  "format": "safetensors"
+                }
+              ]
+            },
+            "decoder": {
+              "files": [
+                {
+                  "path": "parameter/decoder_f16.safetensors",
+                  "format": "safetensors"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "presets": {
+    "default": {
+      "service": "speech",
+      "variant": "default",
+      "programs": "source",
+      "execution": {
+        "pending_requests": 1
+      }
+    }
+  }
+}

@@ -1,0 +1,578 @@
+amdgpu.target<gfx11-generic> @pipe_wave32 {subgroup_size = 32}
+
+command.decl @spec_decode_128_body() launch(%weights: buffer, %latent: buffer, %out_pcm: buffer)
+command.decl @stage_dit_prepare_window() launch(%weights: buffer, %work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer)
+
+kernel.def target(@pipe_wave32) @pipe_init_req_k() {
+  %wg = index.constant 16 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 256 : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%req: buffer, %lm_ids: buffer, %p_ids: buffer, %l_ids: buffer, %lm_out: buffer) {
+  %origin = index.constant 0 : offset
+  %c256 = index.constant 256 : index
+  %c1536 = index.constant 1536 : index
+  %c2560 = index.constant 2560 : index
+  %c3584 = index.constant 3584 : index
+  %c8192 = index.constant 8192 : index
+  %c9216 = index.constant 9216 : index
+  %c64 = index.constant 64 : index
+  %wg = kernel.workgroup.id<x> : index
+  %tid = kernel.workitem.id<x> : index
+  %i = index.madd %wg, %c256, %tid : index
+
+  %rv = buffer.view %req[%origin] : buffer -> view<65536xi32>
+  %lmv = buffer.view %lm_ids[%origin] : buffer -> view<1536xi32>
+  %pv = buffer.view %p_ids[%origin] : buffer -> view<1024xi32>
+  %lv = buffer.view %l_ids[%origin] : buffer -> view<1024xi32>
+  %ov = buffer.view %lm_out[%origin] : buffer -> view<64xi32>
+
+  %is_lm = index.cmp ult, %i, %c1536 : index
+  scf.if %is_lm {
+    %idx = index.assume %i [ge(%i, 0), lt(%i, 1536)] : index
+    %v = view.load %rv[%idx] : view<65536xi32> -> i32
+    view.store %v, %lmv[%idx] : i32, view<1536xi32>
+  } else {
+    %is_p = index.cmp ult, %i, %c2560 : index
+    scf.if %is_p {
+      %ir = index.sub %i, %c1536 : index
+      %idx = index.assume %ir [ge(%ir, 0), lt(%ir, 1024)] : index
+      %sr_r = index.add %c8192, %idx : index
+      %sr = index.assume %sr_r [ge(%sr_r, 0), lt(%sr_r, 65536)] : index
+      %v = view.load %rv[%sr] : view<65536xi32> -> i32
+      view.store %v, %pv[%idx] : i32, view<1024xi32>
+    } else {
+      %is_l = index.cmp ult, %i, %c3584 : index
+      scf.if %is_l {
+        %ir = index.sub %i, %c2560 : index
+        %idx = index.assume %ir [ge(%ir, 0), lt(%ir, 1024)] : index
+        %sr_r = index.add %c9216, %idx : index
+        %sr = index.assume %sr_r [ge(%sr_r, 0), lt(%sr_r, 65536)] : index
+        %v = view.load %rv[%sr] : view<65536xi32> -> i32
+        view.store %v, %lv[%idx] : i32, view<1024xi32>
+      }
+    }
+  }
+  %is_o = index.cmp ult, %i, %c64 : index
+  scf.if %is_o {
+    %idx = index.assume %i [ge(%i, 0), lt(%i, 64)] : index
+    %z32 = scalar.constant 0 : i32
+    view.store %z32, %ov[%idx] : i32, view<64xi32>
+  }
+  kernel.return
+}
+
+command.def public @stage_pipe_init_req() launch(%work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %off_lm  = index.constant 44380160 : offset
+  %off_p   = index.constant 0 : offset
+  %off_l   = index.constant 4096 : offset
+  %off_out = index.constant 44386816 : offset
+  %lm_ids = buffer.view %stream[%off_lm]  : buffer -> view<1536xi32>
+  %p_ids  = buffer.view %stream[%off_p]   : buffer -> view<1024xi32>
+  %l_ids  = buffer.view %stream[%off_l]   : buffer -> view<1024xi32>
+  %lm_out = buffer.view %stream[%off_out] : buffer -> view<64xi32>
+  kernel.launch @pipe_init_req_k(%request, %lm_ids, %p_ids, %l_ids, %lm_out) : (buffer, view<1536xi32>, view<1024xi32>, view<1024xi32>, view<64xi32>)
+  command.return
+}
+
+kernel.def target(@pipe_wave32) @pipe_write_dit_cond_k() {
+  %wg = index.constant 8 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 256 : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %p_ids: buffer, %l_ids: buffer) {
+  %origin = index.constant 0 : offset
+  %c16 = index.constant 16 : index
+  %c256 = index.constant 256 : index
+  %c1024 = index.constant 1024 : index
+  %c2032 = index.constant 2032 : index
+  %wg = kernel.workgroup.id<x> : index
+  %tid = kernel.workitem.id<x> : index
+  %i = index.madd %wg, %c256, %tid : index
+
+  %wv = buffer.view %work[%origin] : buffer -> view<2048xi32>
+  %pv = buffer.view %p_ids[%origin] : buffer -> view<1024xi32>
+  %lv = buffer.view %l_ids[%origin] : buffer -> view<1024xi32>
+
+  %ok = index.cmp ult, %i, %c2032 : index
+  scf.if %ok {
+    %src_r = index.add %i, %c16 : index
+    %src = index.assume %src_r [ge(%src_r, 0), lt(%src_r, 2048)] : index
+    %v = view.load %wv[%src] : view<2048xi32> -> i32
+    %is_p = index.cmp ult, %i, %c1024 : index
+    scf.if %is_p {
+      %idx = index.assume %i [ge(%i, 0), lt(%i, 1024)] : index
+      view.store %v, %pv[%idx] : i32, view<1024xi32>
+    } else {
+      %ir = index.sub %i, %c1024 : index
+      %idx = index.assume %ir [ge(%ir, 0), lt(%ir, 1024)] : index
+      view.store %v, %lv[%idx] : i32, view<1024xi32>
+    }
+  }
+  kernel.return
+}
+
+command.def public @stage_pipe_write_dit_cond() launch(%work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %off_p = index.constant 0 : offset
+  %off_l = index.constant 4096 : offset
+  %p_ids = buffer.view %stream[%off_p] : buffer -> view<1024xi32>
+  %l_ids = buffer.view %stream[%off_l] : buffer -> view<1024xi32>
+  kernel.launch @pipe_write_dit_cond_k(%work, %p_ids, %l_ids) : (buffer, view<1024xi32>, view<1024xi32>)
+  command.return
+}
+
+kernel.def target(@pipe_wave32) @pipe_load_win_k() {
+  %wg = index.constant 768 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 128 : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %music_toks: buffer, %x0: buffer, %ref_lat: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c16 = index.constant 16 : index
+  %z32 = scalar.constant 0 : i32
+  %row = kernel.workgroup.id<x> : index
+  %d = kernel.workitem.id<x> : index
+  %wv = buffer.view %work[%origin] : buffer -> view<2048xi32>
+  %mt = buffer.view %music_toks[%origin] : buffer -> view<768xi32>
+  %xv = buffer.view %x0[%origin] : buffer -> view<768x128xf32>
+  %rv = buffer.view %ref_lat[%origin] : buffer -> view<768x128xf32>
+
+  %is0 = index.cmp eq, %d, %c0 : index
+  scf.if %is0 {
+    %wi_r = index.add %row, %c16 : index
+    %wi = index.assume %wi_r [ge(%wi_r, 0), lt(%wi_r, 2048)] : index
+    %tok = view.load %wv[%wi] : view<2048xi32> -> i32
+    view.store %tok, %mt[%row] : i32, view<768xi32>
+  }
+  %prev_i = view.load %wv[8]  : view<2048xi32> -> i32
+  %ovl_i  = view.load %wv[9]  : view<2048xi32> -> i32
+  %keep_i = view.load %wv[10] : view<2048xi32> -> i32
+  %ovl_r  = index.cast %ovl_i : i32 to index
+  %ovl    = index.assume %ovl_r [ge(%ovl_r, 0), le(%ovl_r, 768)] : index
+  %in_ovl = index.cmp ult, %row, %ovl : index
+  %do_cp  = scalar.cmpi eq, %keep_i, %z32 : i32
+  %cp_ok  = scalar.andi %in_ovl, %do_cp : i1
+  scf.if %cp_ok {
+    %start_i = scalar.subi %prev_i, %ovl_i : i32
+    %row_i = index.cast %row : index to i32
+    %src_i = scalar.addi %start_i, %row_i : i32
+    %src_r = index.cast %src_i : i32 to index
+    %src = index.assume %src_r [ge(%src_r, 0), lt(%src_r, 768)] : index
+    %v = view.load %xv[%src, %d] : view<768x128xf32> -> f32
+    view.store %v, %rv[%row, %d] : f32, view<768x128xf32>
+  }
+  kernel.return
+}
+
+command.def public @stage_pipe_prep_window() launch(%weights: buffer, %work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %off_mt  = index.constant 8192 : offset
+  %off_x0  = index.constant 23867392 : offset
+  %off_ref = index.constant 23474176 : offset
+  %mt  = buffer.view %stream[%off_mt]  : buffer -> view<768xi32>
+  %x0  = buffer.view %stream[%off_x0]  : buffer -> view<768x128xf32>
+  %ref = buffer.view %stream[%off_ref] : buffer -> view<768x128xf32>
+  kernel.launch @pipe_load_win_k(%work, %mt, %x0, %ref) : (buffer, view<768xi32>, view<768x128xf32>, view<768x128xf32>)
+  command.launch @stage_dit_prepare_window(%weights, %work, %request, %conditioning, %stream, %output) : (buffer, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+kernel.def target(@pipe_wave32) @pipe_slice_dec_lat() {
+  %wg = index.constant 128 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 128 : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %x0: buffer, %dec_lat: buffer) {
+  %origin = index.constant 0 : offset
+  %wv = buffer.view %work[%origin] : buffer -> view<16xi32>
+  %cs_i = view.load %wv[0] : view<16xi32> -> i32
+  %row = kernel.workgroup.id<x> : index
+  %d = kernel.workitem.id<x> : index
+  %row_i = index.cast %row : index to i32
+  %src_i = scalar.addi %cs_i, %row_i : i32
+  %src_r = index.cast %src_i : i32 to index
+  %src = index.assume %src_r [ge(%src_r, 0), lt(%src_r, 768)] : index
+  %xv = buffer.view %x0[%origin] : buffer -> view<768x128xf32>
+  %dv = buffer.view %dec_lat[%origin] : buffer -> view<128x128xf32>
+  %v = view.load %xv[%src, %d] : view<768x128xf32> -> f32
+  view.store %v, %dv[%row, %d] : f32, view<128x128xf32>
+  kernel.return
+}
+
+kernel.def target(@pipe_wave32) @pipe_stitch_dec_pcm() {
+  %wg = index.constant 960 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 256 : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %dec_pcm: buffer, %win_pcm: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %wv = buffer.view %work[%origin] : buffer -> view<16xi32>
+  %soff_i = view.load %wv[1] : view<16xi32> -> i32
+  %doff_i = view.load %wv[2] : view<16xi32> -> i32
+  %cnt_i  = view.load %wv[3] : view<16xi32> -> i32
+  %cnt_r = index.cast %cnt_i : i32 to index
+  %cnt = index.assume %cnt_r [ge(%cnt_r, 0), le(%cnt_r, 245760)] : index
+
+  %wg = kernel.workgroup.id<x> : index
+  %tid = kernel.workitem.id<x> : index
+  %k = index.madd %wg, %c256, %tid : index
+  %active = index.cmp ult, %k, %cnt : index
+  scf.if %active {
+    %ki = index.cast %k : index to i32
+    %si_i = scalar.addi %soff_i, %ki : i32
+    %di_i = scalar.addi %doff_i, %ki : i32
+    %si_r = index.cast %si_i : i32 to index
+    %di_r = index.cast %di_i : i32 to index
+    %si = index.assume %si_r [ge(%si_r, 0), lt(%si_r, 245760)] : index
+    %di = index.assume %di_r [ge(%di_r, 0), lt(%di_r, 1474560)] : index
+    %sv = buffer.view %dec_pcm[%origin] : buffer -> view<245760x2xf32>
+    %dv = buffer.view %win_pcm[%origin] : buffer -> view<1474560x2xf32>
+    %vl = view.load %sv[%si, %c0] : view<245760x2xf32> -> f32
+    %vr = view.load %sv[%si, %c1] : view<245760x2xf32> -> f32
+    view.store %vl, %dv[%di, %c0] : f32, view<1474560x2xf32>
+    view.store %vr, %dv[%di, %c1] : f32, view<1474560x2xf32>
+  }
+  kernel.return
+}
+
+command.def public @stage_pipe_decode_chunk() launch(%weights: buffer, %work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %off_x0  = index.constant 23867392 : offset
+  %off_dl  = index.constant 26619904 : offset
+  %off_dp  = index.constant 26685440 : offset
+  %off_wp  = index.constant 28651520 : offset
+  %x0      = buffer.view %stream[%off_x0] : buffer -> view<768x128xf32>
+  %dec_lat = buffer.view %stream[%off_dl] : buffer -> view<128x128xf32>
+  %dec_pcm = buffer.view %stream[%off_dp] : buffer -> view<245760x2xf32>
+  %win_pcm = buffer.view %stream[%off_wp] : buffer -> view<1474560x2xf32>
+  kernel.launch @pipe_slice_dec_lat(%work, %x0, %dec_lat) : (buffer, view<768x128xf32>, view<128x128xf32>)
+  command.launch @spec_decode_128_body(%weights, %dec_lat, %dec_pcm) : (buffer, view<128x128xf32>, view<245760x2xf32>)
+  kernel.launch @pipe_stitch_dec_pcm(%work, %dec_pcm, %win_pcm) : (buffer, view<245760x2xf32>, view<1474560x2xf32>)
+  command.return
+}
+
+kernel.def target(@pipe_wave32) @pipe_crossfade_k() {
+  %wg = index.constant 1920 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 256 : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %win_pcm: buffer, %pend_pcm: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %wv = buffer.view %work[%origin] : buffer -> view<16xi32>
+  %fs_i = view.load %wv[0] : view<16xi32> -> i32
+  %fl_i = view.load %wv[1] : view<16xi32> -> i32
+  %fl_r = index.cast %fl_i : i32 to index
+  %fl = index.assume %fl_r [ge(%fl_r, 0), le(%fl_r, 491520)] : index
+  %wg = kernel.workgroup.id<x> : index
+  %tid = kernel.workitem.id<x> : index
+  %k = index.madd %wg, %c256, %tid : index
+  %active = index.cmp ult, %k, %fl : index
+  scf.if %active {
+    %ki = index.cast %k : index to i32
+    %wi_i = scalar.addi %fs_i, %ki : i32
+    %wi_r = index.cast %wi_i : i32 to index
+    %wi = index.assume %wi_r [ge(%wi_r, 0), lt(%wi_r, 1474560)] : index
+    %ks = index.assume %k [ge(%k, 0), lt(%k, 491520)] : index
+    %wp = buffer.view %win_pcm[%origin] : buffer -> view<1474560x2xf32>
+    %pp = buffer.view %pend_pcm[%origin] : buffer -> view<491520x2xf32>
+    %c1_i = scalar.constant 1 : i32
+    %den_i = scalar.subi %fl_i, %c1_i : i32
+    %num_f = scalar.sitofp %ki : i32 to f32
+    %den_f = scalar.sitofp %den_i : i32 to f32
+    %alpha = scalar.divf %num_f, %den_f : f32
+    %one = scalar.constant 1.0 : f32
+    %oma = scalar.subf %one, %alpha : f32
+
+    %pl = view.load %pp[%ks, %c0] : view<491520x2xf32> -> f32
+    %pr = view.load %pp[%ks, %c1] : view<491520x2xf32> -> f32
+    %wl = view.load %wp[%wi, %c0] : view<1474560x2xf32> -> f32
+    %wr = view.load %wp[%wi, %c1] : view<1474560x2xf32> -> f32
+    %l1 = scalar.mulf %oma, %pl : f32
+    %l2 = scalar.mulf %alpha, %wl : f32
+    %ol = scalar.addf %l1, %l2 : f32
+    %r1 = scalar.mulf %oma, %pr : f32
+    %r2 = scalar.mulf %alpha, %wr : f32
+    %or = scalar.addf %r1, %r2 : f32
+    view.store %ol, %wp[%wi, %c0] : f32, view<1474560x2xf32>
+    view.store %or, %wp[%wi, %c1] : f32, view<1474560x2xf32>
+  }
+  kernel.return
+}
+
+kernel.def target(@pipe_wave32) @pipe_save_tail_k() {
+  %wg = index.constant 1920 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 256 : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %win_pcm: buffer, %pend_pcm: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %wv = buffer.view %work[%origin] : buffer -> view<16xi32>
+  %ts_i = view.load %wv[2] : view<16xi32> -> i32
+  %tl_i = view.load %wv[3] : view<16xi32> -> i32
+  %tl_r = index.cast %tl_i : i32 to index
+  %tl = index.assume %tl_r [ge(%tl_r, 0), le(%tl_r, 491520)] : index
+  %wg = kernel.workgroup.id<x> : index
+  %tid = kernel.workitem.id<x> : index
+  %k = index.madd %wg, %c256, %tid : index
+  %active = index.cmp ult, %k, %tl : index
+  scf.if %active {
+    %ki = index.cast %k : index to i32
+    %wi_i = scalar.addi %ts_i, %ki : i32
+    %wi_r = index.cast %wi_i : i32 to index
+    %wi = index.assume %wi_r [ge(%wi_r, 0), lt(%wi_r, 1474560)] : index
+    %ks = index.assume %k [ge(%k, 0), lt(%k, 491520)] : index
+    %wp = buffer.view %win_pcm[%origin] : buffer -> view<1474560x2xf32>
+    %pp = buffer.view %pend_pcm[%origin] : buffer -> view<491520x2xf32>
+    %wl = view.load %wp[%wi, %c0] : view<1474560x2xf32> -> f32
+    %wr = view.load %wp[%wi, %c1] : view<1474560x2xf32> -> f32
+    view.store %wl, %pp[%ks, %c0] : f32, view<491520x2xf32>
+    view.store %wr, %pp[%ks, %c1] : f32, view<491520x2xf32>
+  }
+  kernel.return
+}
+
+command.def public @stage_pipe_crossfade_win() launch(%work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %off_wp = index.constant 28651520 : offset
+  %off_pp = index.constant 40448000 : offset
+  %win_pcm  = buffer.view %stream[%off_wp] : buffer -> view<1474560x2xf32>
+  %pend_pcm = buffer.view %stream[%off_pp] : buffer -> view<491520x2xf32>
+  kernel.launch @pipe_crossfade_k(%work, %win_pcm, %pend_pcm) : (buffer, view<1474560x2xf32>, view<491520x2xf32>)
+  kernel.launch @pipe_save_tail_k(%work, %win_pcm, %pend_pcm) : (buffer, view<1474560x2xf32>, view<491520x2xf32>)
+  command.return
+}
+
+kernel.def target(@pipe_wave32) @pipe_emit_audio_k() {
+  %wg = index.constant 188 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 256 : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %win_pcm: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %c48000 = index.constant 48000 : index
+  %wv = buffer.view %work[%origin] : buffer -> view<16xi32>
+  %es_i = view.load %wv[0] : view<16xi32> -> i32
+  %ec_i = view.load %wv[1] : view<16xi32> -> i32
+  %ec_r = index.cast %ec_i : i32 to index
+  %ec = index.assume %ec_r [ge(%ec_r, 0), le(%ec_r, 48000)] : index
+
+  %wg = kernel.workgroup.id<x> : index
+  %tid = kernel.workitem.id<x> : index
+  %k = index.madd %wg, %c256, %tid : index
+  %in_out = index.cmp ult, %k, %c48000 : index
+  scf.if %in_out {
+    %ks = index.assume %k [ge(%k, 0), lt(%k, 48000)] : index
+    %ov = buffer.view %output[%origin] : buffer -> view<48000x2xf32>
+    %active = index.cmp ult, %k, %ec : index
+    %zf = scalar.constant 0.0 : f32
+    %vl, %vr = scf.if %active -> (f32, f32) {
+      %ki = index.cast %k : index to i32
+      %wi_i = scalar.addi %es_i, %ki : i32
+      %wi_r = index.cast %wi_i : i32 to index
+      %wi = index.assume %wi_r [ge(%wi_r, 0), lt(%wi_r, 1474560)] : index
+      %wp = buffer.view %win_pcm[%origin] : buffer -> view<1474560x2xf32>
+      %a = view.load %wp[%wi, %c0] : view<1474560x2xf32> -> f32
+      %b = view.load %wp[%wi, %c1] : view<1474560x2xf32> -> f32
+      scf.yield %a, %b : f32, f32
+    } else {
+      scf.yield %zf, %zf : f32, f32
+    }
+    view.store %vl, %ov[%ks, %c0] : f32, view<48000x2xf32>
+    view.store %vr, %ov[%ks, %c1] : f32, view<48000x2xf32>
+  }
+  kernel.return
+}
+
+command.def public @stage_pipe_emit_audio() launch(%work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %off_wp = index.constant 28651520 : offset
+  %win_pcm = buffer.view %stream[%off_wp] : buffer -> view<1474560x2xf32>
+  kernel.launch @pipe_emit_audio_k(%work, %win_pcm, %output) : (buffer, view<1474560x2xf32>, buffer)
+  command.return
+}
+
+kernel.def target(@pipe_wave32) @pipe_load_lm_chunk_k() {
+  %wg = index.constant 6 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 256 : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %req: buffer, %lm_ids: buffer, %lm_hist: buffer, %lm_out: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c256 = index.constant 256 : index
+  %c11008 = index.constant 11008 : index
+  %z32 = scalar.constant 0 : i32
+  %wv = buffer.view %work[%origin] : buffer -> view<16xi32>
+  %off_i = view.load %wv[0] : view<16xi32> -> i32
+  %len_i = view.load %wv[1] : view<16xi32> -> i32
+  %hl_i  = view.load %wv[2] : view<16xi32> -> i32
+
+  %len_r = index.cast %len_i : i32 to index
+  %len = index.assume %len_r [ge(%len_r, 0), le(%len_r, 1536)] : index
+  %wg = kernel.workgroup.id<x> : index
+  %tid = kernel.workitem.id<x> : index
+  %i = index.madd %wg, %c256, %tid : index
+
+  %rv = buffer.view %req[%origin] : buffer -> view<65536xi32>
+  %lmv = buffer.view %lm_ids[%origin] : buffer -> view<1536xi32>
+  %hv = buffer.view %lm_hist[%origin] : buffer -> view<128xi32>
+  %ov = buffer.view %lm_out[%origin] : buffer -> view<64xi32>
+
+  %in_c = index.cmp ult, %i, %len : index
+  scf.if %in_c {
+    %ii = index.cast %i : index to i32
+    %sr_i = scalar.addi %off_i, %ii : i32
+    %sr_r = index.cast %sr_i : i32 to index
+    %sr = index.assume %sr_r [ge(%sr_r, 0), lt(%sr_r, 8192)] : index
+    %di = index.assume %i [ge(%i, 0), lt(%i, 1536)] : index
+    %v = view.load %rv[%sr] : view<65536xi32> -> i32
+    view.store %v, %lmv[%di] : i32, view<1536xi32>
+  }
+
+  %do_h = scalar.cmpi sge, %hl_i, %z32 : i32
+  scf.if %do_h {
+    %hl_r = index.cast %hl_i : i32 to index
+    %hl = index.assume %hl_r [ge(%hl_r, 0), le(%hl_r, 128)] : index
+    %in_h = index.cmp ult, %i, %hl : index
+    scf.if %in_h {
+      %hs_r = index.add %c11008, %i : index
+      %hs = index.assume %hs_r [ge(%hs_r, 0), lt(%hs_r, 65536)] : index
+      %hi = index.assume %i [ge(%i, 0), lt(%i, 128)] : index
+      %v = view.load %rv[%hs] : view<65536xi32> -> i32
+      view.store %v, %hv[%hi] : i32, view<128xi32>
+    }
+    %is0 = index.cmp eq, %i, %c0 : index
+    scf.if %is0 {
+      %c2 = index.constant 2 : index
+      view.store %hl_i, %ov[%c2] : i32, view<64xi32>
+    }
+  }
+  kernel.return
+}
+
+command.def public @stage_pipe_load_lm_chunk() launch(%work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %off_lm   = index.constant 44380160 : offset
+  %off_hist = index.constant 44386304 : offset
+  %off_out  = index.constant 44386816 : offset
+  %lm_ids  = buffer.view %stream[%off_lm]   : buffer -> view<1536xi32>
+  %lm_hist = buffer.view %stream[%off_hist] : buffer -> view<128xi32>
+  %lm_out  = buffer.view %stream[%off_out]  : buffer -> view<64xi32>
+  kernel.launch @pipe_load_lm_chunk_k(%work, %request, %lm_ids, %lm_hist, %lm_out) : (buffer, buffer, view<1536xi32>, view<128xi32>, view<64xi32>)
+  command.return
+}
+
+kernel.def target(@pipe_wave32) @pipe_load_ref_lat_k() {
+  %wg = index.constant 256 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 128 : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %req: buffer, %ref_lat: buffer) {
+  %origin = index.constant 0 : offset
+  %c128 = index.constant 128 : index
+  %c16384 = index.constant 16384 : index
+  %wv = buffer.view %work[%origin] : buffer -> view<16xi32>
+  %ovl_i = view.load %wv[0] : view<16xi32> -> i32
+  %ovl_r = index.cast %ovl_i : i32 to index
+  %ovl = index.assume %ovl_r [ge(%ovl_r, 0), le(%ovl_r, 256)] : index
+  %row = kernel.workgroup.id<x> : index
+  %active = index.cmp ult, %row, %ovl : index
+  scf.if %active {
+    %d = kernel.workitem.id<x> : index
+    %off0 = index.madd %row, %c128, %d : index
+    %sr_r = index.add %c16384, %off0 : index
+    %sr = index.assume %sr_r [ge(%sr_r, 0), lt(%sr_r, 65536)] : index
+    %rv = buffer.view %req[%origin] : buffer -> view<65536xf32>
+    %dv = buffer.view %ref_lat[%origin] : buffer -> view<768x128xf32>
+    %v = view.load %rv[%sr] : view<65536xf32> -> f32
+    view.store %v, %dv[%row, %d] : f32, view<768x128xf32>
+  }
+  kernel.return
+}
+
+command.def public @stage_pipe_load_ref_lat() launch(%work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %off_ref = index.constant 23474176 : offset
+  %ref = buffer.view %stream[%off_ref] : buffer -> view<768x128xf32>
+  kernel.launch @pipe_load_ref_lat_k(%work, %request, %ref) : (buffer, buffer, view<768x128xf32>)
+  command.return
+}
+
+kernel.def target(@pipe_wave32) @pipe_emit_tokens_k() {
+  %wg = index.constant 8 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 256 : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %c16 = index.constant 16 : index
+  %c256 = index.constant 256 : index
+  %wv = buffer.view %work[%origin] : buffer -> view<2048xi32>
+  %ov = buffer.view %output[%origin] : buffer -> view<96000xf32>
+  %nf_i = view.load %wv[0] : view<2048xi32> -> i32
+  %nf_r = index.cast %nf_i : i32 to index
+  %nf = index.assume %nf_r [ge(%nf_r, 0), le(%nf_r, 2032)] : index
+  %wg = kernel.workgroup.id<x> : index
+  %tid = kernel.workitem.id<x> : index
+  %k = index.madd %wg, %c256, %tid : index
+  %active = index.cmp ult, %k, %nf : index
+  scf.if %active {
+    %sr_r = index.add %c16, %k : index
+    %sr = index.assume %sr_r [ge(%sr_r, 0), lt(%sr_r, 2048)] : index
+    %dk = index.assume %k [ge(%k, 0), lt(%k, 96000)] : index
+    %vi = view.load %wv[%sr] : view<2048xi32> -> i32
+    %vf = scalar.sitofp %vi : i32 to f32
+    view.store %vf, %ov[%dk] : f32, view<96000xf32>
+  }
+  kernel.return
+}
+
+command.def public @stage_pipe_emit_tokens() launch(%work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  kernel.launch @pipe_emit_tokens_k(%work, %output) : (buffer, buffer)
+  command.return
+}
+
+kernel.def target(@pipe_wave32) @pipe_emit_latent_k() {
+  %wg = index.constant 375 : index
+  %c1 = index.constant 1 : index
+  %th = index.constant 256 : index
+  kernel.launch.config workgroups(%wg, %c1, %c1) workgroup_size(%th, %c1, %c1) : index
+} launch(%work: buffer, %x0: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %c256 = index.constant 256 : index
+  %wv = buffer.view %work[%origin] : buffer -> view<16xi32>
+  %fo_i = view.load %wv[0] : view<16xi32> -> i32
+  %nf_i = view.load %wv[1] : view<16xi32> -> i32
+  %nf_r = index.cast %nf_i : i32 to index
+  %nf = index.assume %nf_r [ge(%nf_r, 0), le(%nf_r, 96000)] : index
+  %wg = kernel.workgroup.id<x> : index
+  %tid = kernel.workitem.id<x> : index
+  %k = index.madd %wg, %c256, %tid : index
+  %active = index.cmp ult, %k, %nf : index
+  scf.if %active {
+    %ki = index.cast %k : index to i32
+    %sr_i = scalar.addi %fo_i, %ki : i32
+    %sr_r = index.cast %sr_i : i32 to index
+    %sr = index.assume %sr_r [ge(%sr_r, 0), lt(%sr_r, 98304)] : index
+    %dk = index.assume %k [ge(%k, 0), lt(%k, 96000)] : index
+    %xv = buffer.view %x0[%origin] : buffer -> view<98304xf32>
+    %ov = buffer.view %output[%origin] : buffer -> view<96000xf32>
+    %vf = view.load %xv[%sr] : view<98304xf32> -> f32
+    view.store %vf, %ov[%dk] : f32, view<96000xf32>
+  }
+  kernel.return
+}
+
+command.def public @stage_pipe_emit_latent() launch(%work: buffer, %request: buffer, %conditioning: buffer, %stream: buffer, %output: buffer) {
+  %off_x0 = index.constant 23867392 : offset
+  %x0 = buffer.view %stream[%off_x0] : buffer -> view<98304xf32>
+  kernel.launch @pipe_emit_latent_k(%work, %x0, %output) : (buffer, view<98304xf32>, buffer)
+  command.return
+}
