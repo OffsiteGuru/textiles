@@ -13,15 +13,6 @@ REPORTED = {
     "decode": {"tokens_per_s": 105.0},
     "weights": {"variant": "stock", "sources": [{"repository": "alice/packed", "revision": "a" * 40}]},
 }
-# The one report that predates weight pins (textiles PR #13).
-LEGACY = {
-    "commit": "0146e246a31e1b967b9b9c19e0cfdbee5c52feb5", "date": "2026-12-23",
-    "halogen_version": "0.23.12", "machine": "Ryzen AI Max+ 395, 128 GB", "power_limit_w": 120,
-    "method": "BetterBench v26.12.2.2 --quick, temperature 0.7 (textiles PR #13)",
-    "prefill": {"prompt_tokens": 16384, "tokens_per_s": 2468.4},
-    "decode": {"tokens_per_s": 105.0},
-    "decode_many": {"streams": 4, "tokens_per_s": 160.6},
-}
 
 
 class IndexTest(unittest.TestCase):
@@ -174,29 +165,27 @@ class IndexTest(unittest.TestCase):
                 self.assertIn("alice/runner", result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
 
-    def test_only_the_exact_legacy_report_may_omit_weights(self):
-        self.folder = self.root / "programs/Quat3rnion/nemochonk"
-        self.folder.mkdir(parents=True)
-        self.write("model.json", {"model": {"id": "Quat3rnion/nemochonk"},
-                                  "presets": {"chat": {"execution": {"max_sessions": 4}}}})
-        self.save(program="Quat3rnion/nemochonk", reported=LEGACY)
-        self.assertEqual(self.check().returncode, 0, self.check().stdout)
-        result = self.build()
+    def test_squashed_report_does_not_block_unrelated_pr(self):
+        self.git("switch", "-qc", "report")
+        (self.folder / "llm.loom").write_text("two\n")
+        measured = self.save()
+        self.save(reported={"commit": measured, **REPORTED})
+        self.git("switch", "-q", "main")
+        self.git("merge", "--squash", "report")
+        self.git("commit", "-qm", "squash report")
+        base = self.git("rev-parse", "HEAD")
+        (self.root / "README.md").write_text("unrelated")
+        self.save()
+        self.assertIn("reported.commit", self.build("--strict").stderr)
+        result = self.build("--strict-since", base)
         self.assertEqual(result.returncode, 0, result.stderr)
-        rows = {row["id"]: row for row in json.loads(result.stdout)["programs"]}
-        self.assertEqual(rows["Quat3rnion/nemochonk"]["reported"], {**LEGACY, "current": False})
-        for speeds in ({**LEGACY, "decode": {"tokens_per_s": 105.1}},
-                       {**LEGACY, "date": "2026-12-24"},
-                       {k: v for k, v in LEGACY.items() if k != "decode_many"}):
-            with self.subTest(speeds):
-                self.save(reported=speeds)
-                self.assertNotEqual(self.check().returncode, 0)
-                self.assertEqual(self.build().returncode, 1)
+        self.assertIs(json.loads(result.stdout)["programs"][0]["reported"]["current"], False)
+        self.save(contributors=[{"github": "bob"}])
+        self.assertIn("reported.commit", self.build("--strict-since", base).stderr)
 
-    def test_the_legacy_report_of_another_program_is_refused(self):
-        self.save(reported=LEGACY)
+    def test_contributors_are_unique_ignoring_case(self):
+        self.save(contributors=[{"github": "bob"}, {"github": "Bob"}])
         self.assertNotEqual(self.check().returncode, 0)
-        self.assertEqual(self.build().returncode, 1)
 
     def test_check_refuses_bad_fields(self):
         good = {"commit": self.first, **REPORTED}

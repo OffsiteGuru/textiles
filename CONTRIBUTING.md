@@ -90,10 +90,8 @@ Every program folder carries one. The checks read it.
   `variant` uses lowercase letters, digits and hyphens. `sources` lists each
   repository and revision that the run loaded, one time each. Every source
   must also be in the `weights` list of this file. When you change `weights`,
-  measure again or remove `reported`. Only the NemoChonk report from PR #13
-  ([`tools/legacy-report.json`](tools/legacy-report.json)) has no `weights`,
-  and only while it stays exactly as it is. Do not guess the weights of an old
-  run.
+  measure again or remove `reported`. If you cannot identify the weights,
+  omit the report.
 
   `decode` is one stream. `decode_many` is the total for all streams. Commit
   the program first, measure it, then add the speeds in a later commit. Merge

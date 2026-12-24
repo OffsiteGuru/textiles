@@ -47,8 +47,7 @@ def weights_ok($pins):
        and all(.[]; . as $source | any($pins[]; {repository, revision} == $source)));
 def reported_ok($pins):
   only(["commit", "date", "halogen_version", "machine", "power_limit_w", "method", "prefill", "decode", "decode_many", "weights"])
-  and (if has("weights") then .weights | weights_ok($pins)
-       else $id == "Quat3rnion/nemochonk" and . == $legacy[0] end)
+  and (.weights | weights_ok($pins))
   and (.commit | type == "string" and test("^[0-9a-f]{40}$"))
   and (.date | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
   and (.halogen_version | str) and (.machine | str) and (.method | str) and (.power_limit_w | rate)
@@ -66,6 +65,8 @@ if type != "object" then "provenance.json must be a JSON object" else
    else (.authors[] | select((f("github") | str) | not) | "each author needs a github handle") end),
   (if has("contributors") | not then empty
    elif (.contributors | type) != "array" then "contributors must be an array"
+   elif ([.contributors[] | f("github") | strings | ascii_downcase] | length != (unique | length))
+   then "each contributor must appear only once"
    else ([.authors[]? | f("github") | strings | ascii_downcase]) as $authors | .contributors[] | f("github") |
      if handle | not then "each contributor needs a github handle"
      elif ascii_downcase as $c | $authors | index($c) then "\(.) is already an author" else empty end end),
@@ -155,7 +156,7 @@ while IFS= read -r -d '' dir; do
   else
     while IFS= read -r msg; do
       [ -n "$msg" ] && fail "$prov" "$msg"
-    done < <(jq -r --arg id "$id" --slurpfile legacy "$tools/legacy-report.json" "$provenance_filter" "$prov")
+    done < <(jq -r --arg id "$id" "$provenance_filter" "$prov")
     while IFS= read -r p; do
       case "$p" in
         /*|..|../*|*/../*|*/..) fail "$prov" "third_party_files path \"$p\" must stay inside the folder" ;;

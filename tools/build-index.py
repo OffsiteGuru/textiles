@@ -1,13 +1,13 @@
 """Print the program index as JSON.
 
-Usage: python3 tools/build-index.py [--strict] [repo root]
+Usage: python3 tools/build-index.py [--strict | --strict-since BASE] [repo root]
 
 Reads the committed programs/*/*/model.json and provenance.json. Needs the full
 Git history. A speed is current while the program folder has not changed since
 the measured commit, apart from README.md and provenance.json. If the measured
 commit is not in the history, the speed is not current. --strict refuses it.
-A speed names the weights it was measured with. Only the report in
-legacy-report.json, which is older than that rule, may leave them out.
+--strict-since checks the history only for provenance files changed since BASE.
+Every report names the weights it was measured with.
 Halogen Arena reads the index, so the values must have the forms checked here.
 """
 import argparse
@@ -19,7 +19,9 @@ import subprocess
 import sys
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--strict", action="store_true")
+strict = parser.add_mutually_exclusive_group()
+strict.add_argument("--strict", action="store_true")
+strict.add_argument("--strict-since", metavar="BASE")
 parser.add_argument("root", nargs="?", type=Path, default=Path(__file__).resolve().parent.parent)
 args = parser.parse_args()
 
@@ -28,8 +30,8 @@ REPOSITORY = r"[\w.-]+/[\w.-]+"
 COMMIT = r"[0-9a-f]{40}"
 TEXT = r"\S.*"
 SLUG = r"[a-z0-9][a-z0-9-]*"
-LEGACY_FOLDER = "programs/Quat3rnion/nemochonk"
-LEGACY_REPORT = json.loads(Path(__file__).with_name("legacy-report.json").read_text())
+if args.strict_since is not None and not re.fullmatch(COMMIT, args.strict_since):
+    parser.error("BASE must be a full commit id")
 
 
 def git(*command, ok=(0,)):
@@ -73,10 +75,7 @@ def measured(weights, pins):
 def reported(speeds, folder, pins):
     if speeds is None:
         return None
-    if "weights" in speeds:
-        measured(speeds["weights"], pins)
-    elif folder != LEGACY_FOLDER or speeds != LEGACY_REPORT:
-        raise ValueError("reported.weights is required")
+    measured(speeds["weights"], pins)
     commit = text(speeds["commit"], "reported.commit", COMMIT)
     date.fromisoformat(speeds["date"])
     for name in ("halogen_version", "machine", "method"):
@@ -85,8 +84,12 @@ def reported(speeds, folder, pins):
     if "decode_many" in speeds:
         whole(speeds["decode_many"]["streams"], "reported.decode_many.streams")
     found = git("merge-base", "--is-ancestor", commit, "HEAD", ok=(0, 1, 128)).returncode == 0
-    if not found and args.strict:
-        raise ValueError(f"reported.commit {commit} is not in this branch")
+    if not found:
+        changed = args.strict_since and git(
+            "diff", "--quiet", args.strict_since, "HEAD", "--",
+            f"{folder}/provenance.json", ok=(0, 1)).returncode
+        if args.strict or changed:
+            raise ValueError(f"reported.commit {commit} is not in this branch")
     current = found and git(
         "diff", "--quiet", commit, "HEAD", "--", folder, f":(exclude){folder}/README.md",
         f":(exclude){folder}/provenance.json", ok=(0, 1)).returncode == 0

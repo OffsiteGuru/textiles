@@ -15,8 +15,6 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -25,6 +23,8 @@ jobs:
       - run: bash tools/check.sh
       - run: python3 tools/build-index.py > index.json
       - name: Publish a new release if the index changed
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # A rerun of an old commit must not become the newest index.

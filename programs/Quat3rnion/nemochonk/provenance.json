@@ -3,17 +3,6 @@
   "program": "Quat3rnion/nemochonk",
   "authors": [{"github": "Quat3rnion"}],
   "contributors": [{"github": "OffsiteGuru"}],
-  "reported": {
-    "commit": "0146e246a31e1b967b9b9c19e0cfdbee5c52feb5",
-    "date": "2026-12-23",
-    "halogen_version": "0.23.12",
-    "machine": "Ryzen AI Max+ 395, 128 GB",
-    "power_limit_w": 120,
-    "method": "BetterBench v26.12.2.2 --quick, temperature 0.7 (textiles PR #13)",
-    "prefill": {"prompt_tokens": 16384, "tokens_per_s": 2468.4},
-    "decode": {"tokens_per_s": 105.0},
-    "decode_many": {"streams": 4, "tokens_per_s": 160.6}
-  },
   "license": "Apache-2.0",
   "derived_from": [
     {
