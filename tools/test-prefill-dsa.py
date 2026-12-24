@@ -30,7 +30,7 @@ def check_graph(src):
         assert width in (128, 256), f"{path}: still scoring {width} tokens per slice"
         assert len(calls) == 8 * 2 * (4096 // width)
         scratch = prefix + "dsa_sc"
-        assert sizes[scratch+"b"] == width * 1048576 * 4
+        assert sizes[scratch+"b"] in (width * 1048576 * 2, width * 1048576 * 4)
         for i in range(0, len(calls), 2):
             (n, op, score), (m, select, top) = calls[i:i+2]
             assert int(n) == int(m) == width and (op, select) == ("score_m", "select_k")
@@ -51,8 +51,7 @@ def module(src, tag, tmp, inputs, arena, capacity, bench):
     import numpy as np
 
     width = int(re.search(r"kernel.launch @dsa(\d+)_score_m", src)[1])
-    start = src.index(f"func.def inline @dsa{width}_f32_to_sort_key")
-    lines = [src[start:src.index("\n}", start)+2]]
+    lines = re.findall(r"^func.def inline @dsa\d+_f32_to_(?:sort|u16)_key\(.*?^}", src, re.M | re.S)
     origins = re.findall(r"^func.def inline @recurrent_base\(.*?^}", src, re.M | re.S)
     paged = re.findall(r"^func.def inline @kv_(?:map|row)\(.*?^}", src, re.M | re.S)
     lines.extend(origins + paged)
