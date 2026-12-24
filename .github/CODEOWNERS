@@ -4,3 +4,4 @@
 /CONTRIBUTING.md        @wenis
 /.github/               @wenis
 /tools/check.sh         @wenis
+/tools/build-index.py   @wenis

@@ -2,6 +2,7 @@
   "schema": 1,
   "program": "Quat3rnion/nemochonk",
   "authors": [{"github": "Quat3rnion"}],
+  "contributors": [{"github": "OffsiteGuru"}],
   "license": "Apache-2.0",
   "derived_from": [
     {

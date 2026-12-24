@@ -1,0 +1,47 @@
+name: index
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: index
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: bash tools/check.sh
+      - run: python3 tools/build-index.py > index.json
+      - name: Publish a new release if the index changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # A rerun of an old commit must not become the newest index.
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$tip" != "$GITHUB_SHA" ]; then
+            echo "main has moved to $tip. Its own run publishes the index."
+            exit 0
+          fi
+          last=$(gh release list --limit 100 --json tagName,publishedAt \
+            --jq '[.[] | select(.tagName | startswith("index-"))] | sort_by(.publishedAt) | last | .tagName // ""')
+          if [ -n "$last" ]; then
+            gh release download "$last" --pattern index.json --output last.json
+            if cmp -s index.json last.json; then
+              echo "The index matches $last."
+              exit 0
+            fi
+          fi
+          gh release create "index-$GITHUB_SHA" index.json --target "$GITHUB_SHA" \
+            --title "Program index ${GITHUB_SHA::12}" \
+            --notes "Generated from programs/ at $GITHUB_SHA."

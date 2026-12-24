@@ -210,6 +210,10 @@ that the math is right.
 
 Write the image version and what you ran in `tested_with`.
 
+To publish speeds, add `reported` to `provenance.json`. Its `weights` block
+names the variant and the pinned repositories that you loaded for the run. See
+[CONTRIBUTING.md](../CONTRIBUTING.md#provenancejson).
+
 ## When something goes wrong
 
 | What you see | Likely cause |

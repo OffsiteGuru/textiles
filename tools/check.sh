@@ -3,7 +3,8 @@
 # Usage: bash tools/check.sh [repo root]   (default: the repo this script is in)
 set -u
 
-root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+tools="$(cd "$(dirname "$0")" && pwd)"
+root="${1:-${tools%/*}}"
 cd "$root" || exit 2
 command -v jq >/dev/null || { echo "check: jq is required" >&2; exit 2; }
 
@@ -35,6 +36,25 @@ done < <(find programs -mindepth 4 -type f -name model.json -print0 2>/dev/null)
 provenance_filter='
 def str: type == "string" and length > 0;
 def f(k): if type == "object" then .[k] else null end;
+def rate: type == "number" and . > 0;
+def count(low): type == "number" and . == floor and . >= low;
+def only(names): type == "object" and ((keys - names) | length) == 0;
+def handle: type == "string" and test("^[A-Za-z0-9-]+$");
+def weights_ok($pins):
+  only(["variant", "sources"])
+  and (.variant | type == "string" and test("\\A[a-z0-9][a-z0-9-]*\\z"))
+  and (.sources | type == "array" and length > 0 and length == (unique | length)
+       and all(.[]; . as $source | any($pins[]; {repository, revision} == $source)));
+def reported_ok($pins):
+  only(["commit", "date", "halogen_version", "machine", "power_limit_w", "method", "prefill", "decode", "decode_many", "weights"])
+  and (.weights | weights_ok($pins))
+  and (.commit | type == "string" and test("^[0-9a-f]{40}$"))
+  and (.date | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+  and (.halogen_version | str) and (.machine | str) and (.method | str) and (.power_limit_w | rate)
+  and (.prefill | only(["prompt_tokens", "tokens_per_s"]) and (.prompt_tokens | count(1)) and (.tokens_per_s | rate))
+  and (.decode | only(["tokens_per_s"]) and (.tokens_per_s | rate))
+  and ((has("decode_many") | not) or
+       (.decode_many | only(["streams", "tokens_per_s"]) and (.streams | count(2)) and (.tokens_per_s | rate)));
 def allowed: ["Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC"];
 if type != "object" then "provenance.json must be a JSON object" else
 [
@@ -43,6 +63,16 @@ if type != "object" then "provenance.json must be a JSON object" else
   (if .license != "Apache-2.0" then "license must be \"Apache-2.0\"" else empty end),
   (if (.authors | type) != "array" or (.authors | length) == 0 then "authors must list at least one author"
    else (.authors[] | select((f("github") | str) | not) | "each author needs a github handle") end),
+  (if has("contributors") | not then empty
+   elif (.contributors | type) != "array" then "contributors must be an array"
+   elif ([.contributors[] | f("github") | strings | ascii_downcase] | length != (unique | length))
+   then "each contributor must appear only once"
+   else ([.authors[]? | f("github") | strings | ascii_downcase]) as $authors | .contributors[] | f("github") |
+     if handle | not then "each contributor needs a github handle"
+     elif ascii_downcase as $c | $authors | index($c) then "\(.) is already an author" else empty end end),
+  ([.weights | arrays | .[] | objects]) as $pins |
+  (if has("reported") and ((.reported | reported_ok($pins)) | not)
+   then "reported does not match the fields in CONTRIBUTING.md" else empty end),
   (if (.derived_from | type) != "array" then "derived_from must be an array (empty for original work)"
    else (.derived_from[] |
      if ((f("source") | str) and (f("revision") | str) and (f("license") | str)) | not

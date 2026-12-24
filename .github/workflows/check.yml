@@ -15,4 +15,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - run: bash tools/check.sh
+      - run: python3 tools/test-index.py
+      - if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 tools/build-index.py --strict-since "$BASE"
+      - if: github.event_name == 'push'
+        run: python3 tools/build-index.py

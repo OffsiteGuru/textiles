@@ -61,6 +61,51 @@ Every program folder carries one. The checks read it.
 - **third_party_files** lists every file in the folder you did not write,
   such as a model's `tokenizer.json`:
   `{"path": "tokenizer.json", "source": "<url>", "license": "<license>"}`.
+- **contributors** (optional) lists people who improved the program after its
+  authors wrote it: `{"github": "<handle>"}`. Add yourself in your own pull
+  request. Do not repeat an author.
+- **reported** (optional) holds speeds you measured yourself. Halogen Arena
+  shows them as "Reported by author". They never rank. Give every field;
+  only `decode_many` can be left out. `weights` names the weights you
+  measured:
+
+```json
+"reported": {
+  "commit": "<full textiles commit you measured>",
+  "date": "YYYY-MM-DD",
+  "halogen_version": "<version>",
+  "machine": "<processor and memory>",
+  "power_limit_w": 120,
+  "method": "<benchmark and settings>",
+  "weights": {
+    "variant": "<lowercase name, such as stock>",
+    "sources": [{"repository": "<org>/<model>", "revision": "<40-character commit sha>"}]
+  },
+  "prefill": {"prompt_tokens": 32768, "tokens_per_s": 1000.0},
+  "decode": {"tokens_per_s": 50.0},
+  "decode_many": {"streams": 4, "tokens_per_s": 100.0}
+}
+```
+
+  `variant` uses lowercase letters, digits and hyphens. `sources` lists each
+  repository and revision that the run loaded, one time each. Every source
+  must also be in the `weights` list of this file. When you change `weights`,
+  measure again or remove `reported`. If you cannot identify the weights,
+  omit the report.
+
+  `decode` is one stream. `decode_many` is the total for all streams. Commit
+  the program first, measure it, then add the speeds in a later commit. Merge
+  with a merge commit, so that the measured commit stays in `main`. When
+  the program changes, the Arena marks them "Older version". Changes to
+  `README.md` and `provenance.json` do not count.
+
+## The program index
+
+After a merge, CI builds an index of every program from `model.json` and
+`provenance.json`. If the index changed, CI publishes it as `index.json` in a
+new [release](https://github.com/peonist-ai/textiles/releases), tagged
+`index-<commit>`. A published index is never replaced. To see it locally, run
+`python3 tools/build-index.py` in a full clone.
 
 ## The rules
 
