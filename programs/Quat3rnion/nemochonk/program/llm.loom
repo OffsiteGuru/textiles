@@ -15703,6 +15703,11 @@ kernel.def export("qt_prep_w1_scales_2b_s1") @qt_prep_w1_scales_2b_s1() {
     %nxt = index.assume %nxt_r [range(%nxt_r, 0, 127)] : index
     scf.yield %nxt : index
   }
+  %slot_ok = index.cmp ult, %ov_loc, %i85 : index
+  %ov_true = scalar.constant true : i1
+  %not_ov = scalar.xori %is_ov, %ov_true : i1
+  %cap_ok = scalar.ori %not_ov, %slot_ok : i1
+  kernel.assert %cap_ok : i1
   %ov_tag = scalar.shli %c255, %c24 : i32
   %ov_loc_i32 = index.cast %ov_loc : index to i32
   %pk_lo = scf.select %is_ov, %ov_loc_i32, %lo12 : i32
@@ -15713,7 +15718,6 @@ kernel.def export("qt_prep_w1_scales_2b_s1") @qt_prep_w1_scales_2b_s1() {
   %p1 = index.assume %p1_r [range(%p1_r, 1, 255)] : index
   view.store %pk_lo, %s_tile[%eid, %tile, %p0] : i32, view<512x32x768xi32>
   view.store %pk_hi, %s_tile[%eid, %tile, %p1] : i32, view<512x32x768xi32>
-  %slot_ok = index.cmp ult, %ov_loc, %i85 : index
   %do_ov = scalar.andi %is_ov, %slot_ok : i1
   scf.if %do_ov {
     %sl = index.assume %ov_loc [range(%ov_loc, 0, 84)] : index
@@ -15824,6 +15828,7 @@ kernel.def export("qt_prep_w1_scales_2b_s2") @qt_prep_w1_scales_2b_s2() {
             %lk_ok = index.cmp ult, %lka_r, %i85 : index
             %dst_ok = index.cmp ult, %cr, %i935 : index
             %go_a = scalar.andi %lk_ok, %dst_ok : i1
+            kernel.assert %go_a : i1
             %nx_a = scf.if %go_a -> (index) {
               %lka = index.assume %lka_r [range(%lka_r, 0, 84)] : index
               %da = index.assume %cr [range(%cr, 0, 934)] : index
@@ -15867,6 +15872,7 @@ kernel.def export("qt_prep_w1_scales_2b_s2") @qt_prep_w1_scales_2b_s2() {
             %lkb_ok = index.cmp ult, %lkb_r, %i85 : index
             %dstb_ok = index.cmp ult, %crb, %i1785 : index
             %go_b = scalar.andi %lkb_ok, %dstb_ok : i1
+            kernel.assert %go_b : i1
             %nx_b = scf.if %go_b -> (index) {
               %lkb = index.assume %lkb_r [range(%lkb_r, 0, 84)] : index
               %db = index.assume %crb [range(%crb, 0, 1784)] : index

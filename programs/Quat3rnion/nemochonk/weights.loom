@@ -69,7 +69,8 @@ func.def public @prepare_weight(%key: buffer) -> (i64) {
       %is_w1s = func.call @qt_has_suffix(%key, %suf_w1s) : (buffer, buffer) -> (i1)
       %r_w1s = scf.if %is_w1s -> (i64) {
         // Omit @input so runtime loads raw 50,331,648 B into %data and runs
-        // @qt_prep_w1_scales_2b(%data) in-place (32 KiB/expert packed, 0 B staging).
+        // @qt_prep_w1_scales_2b(%data) in-place (50,331,648 B allocation unchanged,
+        // 96 KiB/expert stride; normal W1 scale reads shrink to 32 KiB/expert).
         %sz_w1s = scalar.constant 50331648 : i64
         %rt_w1s = global.load @qt_w_root_w1_s : buffer
         %_st_w1s = func.call @stage(%rt_w1s, %z64) : (buffer, i64) -> (i32)

@@ -60,7 +60,43 @@ def weights(directory, tmp):
     raise ValueError("Missing layer 5")
 
 
-def module(src, tag, tmp, benchmark):
+def _extract_kernel(src, symbol):
+    m = re.search(rf'^kernel\.def\b[^\n]*export\("{re.escape(symbol)}"\)', src, re.M)
+    if not m:
+        raise ValueError(f"Missing kernel {symbol}")
+    start = m.start()
+    return src[start:src.index("\n}", src.index("} launch(", start)) + 2]
+
+
+def _has_w1_2b(src):
+    return bool(re.search(r'^kernel\.def\b[^\n]*export\("qt_prep_w1_scales_2b_s1"\)', src, re.M))
+
+
+def _pack_w1_scales(src, in_path, out_path, args, tmp):
+    s1_k = _extract_kernel(src, "qt_prep_w1_scales_2b_s1")
+    s2_k = _extract_kernel(src, "qt_prep_w1_scales_2b_s2")
+    n_i32 = 50331648 // 4
+    ir = "\n".join([
+        s1_k,
+        s2_k,
+        "check.case public @pack_w1_case {",
+        f'  %s1 = check.file.read.npy path("{in_path}") : tensor<{n_i32}xi32>',
+        f"  kernel.launch @qt_prep_w1_scales_2b_s1(%s1) : (tensor<{n_i32}xi32>)",
+        f"  kernel.launch @qt_prep_w1_scales_2b_s2(%s1) : (tensor<{n_i32}xi32>)",
+        f'  check.file.write.npy value(%s1) path("{out_path.name}") mode(always) : tensor<{n_i32}xi32>',
+        "  check.return",
+        "}",
+        "",
+    ])
+    exe = Path(os.environ["LOOM_BIN"]) / "loom-test" if "LOOM_BIN" in os.environ else "loom-test"
+    return subprocess.run(
+        [exe, "-", f"--device={args.device}", "--target=amdgpu:gfx1151",
+         f"--file-output-root={out_path.parent}"],
+        input=ir, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+
+
+def module(src, tag, tmp, benchmark, s1_name="s1"):
     calls = chain(src, "apf")
     steps = calls[1:next(i for i, (name, _) in enumerate(calls) if name == "mix_norm_pack")+1]
     perm = steps[0][1][1]
@@ -71,15 +107,15 @@ def module(src, tag, tmp, benchmark):
     names = {"hist": "ids perm meta", "sort": "perm" if len(steps)>4 else "ids perm meta",
              "scatter": "ids perm meta", "w1": "x w1 s1 perm mid",
              "w2": "mid w2 s2 perm y", "mix_norm_pack": "y coeff norm out meta"}
-    lines = re.findall(r"^func.def inline @pp_moe_.*?^}", src, re.M | re.S)
+    lines = re.findall(r"^amdgpu\.target<[^>]+> @qt_km_pf_w32 \{[^\n]*\}", src, re.M)
+    lines += re.findall(r"^(?:low\.)?func\.def inline [^\n]*@(?:pp_moe_|qt_pf_).*?^}", src, re.M | re.S)
     for op, _ in steps:
-        symbol = "pp_moe_" + op
-        start = src.index(f'kernel.def export("{symbol}")')
-        lines.append(src[start:src.index("\n}", src.index("} launch(", start))+2])
+        lines.append(_extract_kernel(src, "pp_moe_" + op))
     lines.append(f"check.case public @{tag}_case {{")
     for name, n in shapes.items():
+        fname = s1_name if name == "s1" else name
         init = ("check.generate.fill value(-1)" if name in ("perm", "mid", "y", "out")
-                else f'check.file.read.npy path("{tmp / name}.npy")')
+                else f'check.file.read.npy path("{tmp / fname}.npy")')
         lines.append(f"  %{name} = {init} : tensor<{n}xi32>")
     for op, _ in steps:
         keys = names[op].split()
@@ -93,7 +129,64 @@ def module(src, tag, tmp, benchmark):
     lines.extend(["  check.return", "}"])
     if benchmark:
         lines.append(f"check.benchmark<@{tag}_case> @{tag}_lat {{}}")
-    return "\n".join(lines).replace("pp_moe_", tag + "_pp_moe_") + "\n"
+    text = "\n".join(lines) + "\n"
+    text = text.replace("pp_moe_", tag + "_pp_moe_")
+    text = text.replace("qt_km_pf_w32", tag + "_qt_km_pf_w32")
+    text = text.replace("qt_pf_", tag + "_qt_pf_")
+    return text
+
+
+def check_w1_overflow(args, tmp, base_src, cand_src):
+    """Verify W1 2-bit scale overflow capacity: 85/tile passes bit-exact, 86/tile is rejected."""
+    raw = np.load(tmp / "s1.npy").copy()
+    # Raw W1 scale layout in safetensors is [512, 32, 6, 128] of i32 (i.e. [512, 32, 6, 128, 4] u8).
+    raw_u8 = raw.view(np.uint8).reshape(512, 32, 6, 128, 4)
+    # Expert 502 (hit by routing="hot"): craft exactly 85 overflow rows in tile 0 (Phase A)
+    # and 85 overflow rows in tile 11 (Phase B), each with exponent span 11 > 3, while
+    # keeping the remaining 43 rows per tile within 2-bit delta range (span 1 <= 3).
+    ov_row = (118 + (np.arange(24, dtype=np.uint8) % 12)).reshape(6, 1, 4)
+    ok_row = (126 + (np.arange(24, dtype=np.uint8) & 1)).reshape(6, 1, 4)
+    s85 = raw_u8.copy()
+    for t in (0, 11):
+        s85[502, t, :, :85, :] = ov_row
+        s85[502, t, :, 85:, :] = ok_row
+    s85_path = tmp / "s1_ov85.npy"
+    s85_pk_path = tmp / "s1_ov85_packed.npy"
+    np.save(s85_path, s85.ravel().view("<i4"))
+    res85 = _pack_w1_scales(cand_src, s85_path, s85_pk_path, args, tmp)
+    if res85.returncode != 0:
+        raise RuntimeError(f"85 overflow rows/tile unexpectedly failed: {res85.stdout[-800:]} {res85.stderr[-800:]}")
+    assert json.loads(res85.stdout)["failed_sample_count"] == 0
+
+    # Verify full MoE projection with 85 overflow rows/tile matches raw baseline bit-for-bit.
+    ids = np.full(40960, -1, dtype="<i4")
+    n = 16
+    ids[:10 * n] = np.tile(np.arange(502, 512), n)
+    np.save(tmp / "ids", ids)
+    np.save(tmp / "meta", np.array([0, 0, 0, 0, n, 0], dtype="<i4"))
+    exe = Path(os.environ["LOOM_BIN"]) / "loom-test" if "LOOM_BIN" in os.environ else "loom-test"
+    ir = (module(base_src, "a", tmp, False, s1_name="s1_ov85")
+          + module(cand_src, "b", tmp, False, s1_name="s1_ov85_packed"))
+    cmp_res = subprocess.run(
+        [exe, "-", f"--device={args.device}", "--target=amdgpu:gfx1151", f"--file-output-root={tmp}"],
+        input=ir, text=True, stdout=subprocess.PIPE,
+    )
+    if cmp_res.returncode:
+        raise RuntimeError(cmp_res.stdout[-1800:])
+    for key in ("y", "out"):
+        a, b = (np.load(tmp / f"{tag}_{key}.npy") for tag in "ab")
+        np.testing.assert_array_equal(a, b)
+
+    # 86th overflow row in tile 0 exceeds the 85-slot/tile capacity and must be rejected.
+    s86 = s85.copy()
+    s86[502, 0, :, 85, :] = ov_row[:, 0, :]
+    s86_path = tmp / "s1_ov86.npy"
+    s86_pk_path = tmp / "s1_ov86_packed.npy"
+    np.save(s86_path, s86.ravel().view("<i4"))
+    res86 = _pack_w1_scales(cand_src, s86_path, s86_pk_path, args, tmp)
+    assert res86.returncode != 0, "86 overflow rows/tile was NOT rejected!"
+    assert json.loads(res86.stdout)["failed_sample_count"] == 1
+    print("W1 overflow capacity: 85 rows/tile (Phase A & B) bit-exact PASS; 86 rows/tile rejected PASS", flush=True)
 
 
 def run(args, tmp):
@@ -103,7 +196,22 @@ def run(args, tmp):
         bf = (rng.normal(size=shape).astype("<f4").view("<u4") >> 16).astype("<u2")
         np.save(tmp / name, bf.view("<i4").ravel())
     np.save(tmp / "coeff", rng.uniform(.01, .2, 40960).astype("<f4").view("<i4"))
-    arms = [("a", args.baseline.read_text()), ("b", args.source.read_text())]
+    base_src = args.baseline.read_text()
+    cand_src = args.source.read_text()
+    # Prepare separate packed W1 scales once outside timed iterations for any arm using 2-bit W1 packing.
+    s1_names = {}
+    for tag, src in (("a", base_src), ("b", cand_src)):
+        if _has_w1_2b(src):
+            packed_path = tmp / f"s1_{tag}_packed.npy"
+            pres = _pack_w1_scales(src, tmp / "s1.npy", packed_path, args, tmp)
+            if pres.returncode:
+                raise RuntimeError(f"Packing W1 scales for arm {tag} failed: {pres.stdout[-1200:]} {pres.stderr[-1200:]}")
+            s1_names[tag] = f"s1_{tag}_packed"
+        else:
+            s1_names[tag] = "s1"
+    if _has_w1_2b(cand_src) and not _has_w1_2b(base_src):
+        check_w1_overflow(args, tmp, base_src, cand_src)
+    arms = [("a", base_src), ("b", cand_src)]
     for n in args.rows:
         ids = np.full(40960, -1, dtype="<i4")
         # Include hot experts, empty experts, and many partial panels.
@@ -127,7 +235,7 @@ def run(args, tmp):
                         "--interleave=ABABA", "--repetitions=5", "--batch-size=2",
                         "--warmup-iterations=2", "--min-time-ms=70", "--input-ring-count=1",
                         "--output-format=jsonl"]
-            ir = "".join(module(src, tag, tmp, bench) for tag, src in arms)
+            ir = "".join(module(src, tag, tmp, bench, s1_name=s1_names[tag]) for tag, src in arms)
             result = subprocess.run(cmd, input=ir, text=True, stdout=subprocess.PIPE)
             if result.returncode:
                 raise RuntimeError(result.stdout[-1800:])
