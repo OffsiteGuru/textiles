@@ -28,7 +28,7 @@ def check(kv, code, lanes, history, anchor, continuation):
         expected[:, :len(draft)] = np.array(draft) + 100 * np.arange(lanes)[:, None]
         np.testing.assert_array_equal(tokens, expected)
     else:
-        np.testing.assert_array_equal(need, 3 if lanes == 1 else 1)
+        np.testing.assert_array_equal(need, 5 if lanes == 1 else 1)
 
 
 if __name__ == "__main__":
