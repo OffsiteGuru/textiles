@@ -24,6 +24,11 @@
       "kind": "hf",
       "repository": "Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated",
       "revision": "945f590642a107e70afecc58303282876cf4a112"
+    },
+    "dflash": {
+      "kind": "hf",
+      "repository": "tlwu/NemoChonk-Nano-95B-A7B-DFlash2",
+      "revision": "9ab9d4aa5aa89e631f4f2e8b640e96e03943abd6"
     }
   },
   "services": {

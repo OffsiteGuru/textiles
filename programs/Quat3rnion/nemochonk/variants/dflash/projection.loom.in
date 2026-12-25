@@ -1,0 +1,108 @@
+kernel.def export("proj_${rows}_${cols}") @proj_${rows}_${cols}(%active: buffer) {
+  %groups = index.constant ${groups} : index
+  %threads = index.constant 128 : index
+  %one = index.constant 1 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant ${groups} : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, ${groups})] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%weight: buffer, %scale: buffer, %query: buffer, %output: buffer) {
+  %offset = index.constant 0 : offset
+  %group = kernel.workgroup.id<x> : index
+  %wave = kernel.subgroup.id : index
+  %lane = kernel.subgroup.lane.id : index
+  %waves = index.constant 4 : index
+  %c16 = index.constant 16 : index
+  %i0 = index.constant 0 : index
+  %i1 = index.constant 1 : index
+  %scale_groups = index.constant ${scales} : index
+  %lane16 = index.rem %lane, %c16 : index
+  %half = index.div %lane, %c16 : index
+  %i8 = index.constant 8 : index
+  %token = index.rem %lane16, %i8 : index
+  %tile = index.madd %group, %waves, %wave : index
+  %row = index.madd %tile, %c16, %lane16 : index
+  %w0 = buffer.assume.alignment %weight {minimum_alignment = 16} : buffer
+  %x0 = buffer.assume.alignment %query {minimum_alignment = 16} : buffer
+  %w = buffer.view %w0[%offset] : buffer -> view<${tiles}x${scales}x4x16x8xi8>
+  %d = buffer.view %scale[%offset] : buffer -> view<${tiles}x${scales}x16xf16>
+  %x = buffer.view %x0[%offset] : buffer -> view<8x${scales}x4x16xf16>
+  %y = buffer.view %output[%offset] : buffer -> view<8x${rows}xf32>
+  %mask = vector.splati 15 : vector<8xi8>
+  %shift = vector.splati 4 : vector<8xi8>
+  %bias = vector.splatf 8.0 : vector<16xf16>
+  %seed = vector.splatf 0.0 : vector<8xf32>
+  %init = vector.fragment<init> %seed shape [%c16, %c16] : vector<8xf32>
+  %result = scf.for %g = [%i0 to %scale_groups step %i1](%acc = %init : vector<8xf32>) -> (vector<8xf32>) {
+    %ds = view.load %d[%tile, %g, %lane16] : view<${tiles}x${scales}x16xf16> -> f16
+    %dv = vector.splat %ds : vector<16xf16>
+    %code0 = vector.load %w[%tile, %g, 0, %lane16, 0] : view<${tiles}x${scales}x4x16x8xi8> -> vector<8xi8>
+    %lo0 = vector.andi %code0, %mask : vector<8xi8>
+    %hi0 = vector.shrui %code0, %shift : vector<8xi8>
+    %all0 = vector.concat<0> %lo0, %hi0 : vector<8xi8>, vector<8xi8> -> vector<16xi8>
+    %unsigned0 = vector.uitofp %all0 : vector<16xi8> to vector<16xf16>
+    %signed0 = vector.subf %unsigned0, %bias : vector<16xf16>
+    %weight0 = vector.mulf %signed0, %dv : vector<16xf16>
+    %query0 = vector.load %x[%token, %g, 0, 0] : view<8x${scales}x4x16xf16> -> vector<16xf16>
+    %lhs0 = vector.fragment<lhs> %query0 shape [%c16, %c16] : vector<16xf16>
+    %rhs0 = vector.fragment<rhs> %weight0 shape [%c16, %c16] : vector<16xf16>
+    %acc0 = vector.mma %lhs0, %rhs0, %acc : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    %code1 = vector.load %w[%tile, %g, 1, %lane16, 0] : view<${tiles}x${scales}x4x16x8xi8> -> vector<8xi8>
+    %lo1 = vector.andi %code1, %mask : vector<8xi8>
+    %hi1 = vector.shrui %code1, %shift : vector<8xi8>
+    %all1 = vector.concat<0> %lo1, %hi1 : vector<8xi8>, vector<8xi8> -> vector<16xi8>
+    %unsigned1 = vector.uitofp %all1 : vector<16xi8> to vector<16xf16>
+    %signed1 = vector.subf %unsigned1, %bias : vector<16xf16>
+    %weight1 = vector.mulf %signed1, %dv : vector<16xf16>
+    %query1 = vector.load %x[%token, %g, 1, 0] : view<8x${scales}x4x16xf16> -> vector<16xf16>
+    %lhs1 = vector.fragment<lhs> %query1 shape [%c16, %c16] : vector<16xf16>
+    %rhs1 = vector.fragment<rhs> %weight1 shape [%c16, %c16] : vector<16xf16>
+    %acc1 = vector.mma %lhs1, %rhs1, %acc0 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    %code2 = vector.load %w[%tile, %g, 2, %lane16, 0] : view<${tiles}x${scales}x4x16x8xi8> -> vector<8xi8>
+    %lo2 = vector.andi %code2, %mask : vector<8xi8>
+    %hi2 = vector.shrui %code2, %shift : vector<8xi8>
+    %all2 = vector.concat<0> %lo2, %hi2 : vector<8xi8>, vector<8xi8> -> vector<16xi8>
+    %unsigned2 = vector.uitofp %all2 : vector<16xi8> to vector<16xf16>
+    %signed2 = vector.subf %unsigned2, %bias : vector<16xf16>
+    %weight2 = vector.mulf %signed2, %dv : vector<16xf16>
+    %query2 = vector.load %x[%token, %g, 2, 0] : view<8x${scales}x4x16xf16> -> vector<16xf16>
+    %lhs2 = vector.fragment<lhs> %query2 shape [%c16, %c16] : vector<16xf16>
+    %rhs2 = vector.fragment<rhs> %weight2 shape [%c16, %c16] : vector<16xf16>
+    %acc2 = vector.mma %lhs2, %rhs2, %acc1 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    %code3 = vector.load %w[%tile, %g, 3, %lane16, 0] : view<${tiles}x${scales}x4x16x8xi8> -> vector<8xi8>
+    %lo3 = vector.andi %code3, %mask : vector<8xi8>
+    %hi3 = vector.shrui %code3, %shift : vector<8xi8>
+    %all3 = vector.concat<0> %lo3, %hi3 : vector<8xi8>, vector<8xi8> -> vector<16xi8>
+    %unsigned3 = vector.uitofp %all3 : vector<16xi8> to vector<16xf16>
+    %signed3 = vector.subf %unsigned3, %bias : vector<16xf16>
+    %weight3 = vector.mulf %signed3, %dv : vector<16xf16>
+    %query3 = vector.load %x[%token, %g, 3, 0] : view<8x${scales}x4x16xf16> -> vector<16xf16>
+    %lhs3 = vector.fragment<lhs> %query3 shape [%c16, %c16] : vector<16xf16>
+    %rhs3 = vector.fragment<rhs> %weight3 shape [%c16, %c16] : vector<16xf16>
+    %acc3 = vector.mma %lhs3, %rhs3, %acc2 : vector<16xf16>, vector<16xf16>, vector<8xf32>
+    scf.yield %acc3 : vector<8xf32>
+  }
+  %base0 = index.constant 0 : index
+  %out_slot0 = index.add %base0, %half : index
+  %result0 = vector.extract %result[0] : vector<8xf32> -> f32
+  view.store %result0, %y[%out_slot0, %row] : f32, view<8x${rows}xf32>
+  %base1 = index.constant 2 : index
+  %out_slot1 = index.add %base1, %half : index
+  %result1 = vector.extract %result[1] : vector<8xf32> -> f32
+  view.store %result1, %y[%out_slot1, %row] : f32, view<8x${rows}xf32>
+  %base2 = index.constant 4 : index
+  %out_slot2 = index.add %base2, %half : index
+  %result2 = vector.extract %result[2] : vector<8xf32> -> f32
+  view.store %result2, %y[%out_slot2, %row] : f32, view<8x${rows}xf32>
+  %base3 = index.constant 6 : index
+  %out_slot3 = index.add %base3, %half : index
+  %result3 = vector.extract %result[3] : vector<8xf32> -> f32
+  view.store %result3, %y[%out_slot3, %row] : f32, view<8x${rows}xf32>
+  kernel.return
+}

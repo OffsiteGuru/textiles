@@ -1,0 +1,373 @@
+// Rank the rescored rows and draw a candidate using the upstream codebooks.
+// The draft uses its own fixed sampling parameters. Only the target samples
+// with the request settings and decides how far to commit.
+kernel.def export("graph_top32") @graph_top32(%active: buffer) {
+  %groups = index.constant 7 : index
+  %unit = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant 7 : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, 7)] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%ids: buffer, %score: buffer, %out_id: buffer, %out_score: buffer) {
+  %o = index.constant 0 : offset
+  %a = buffer.view %ids[%o] : buffer -> view<7x256xi32>
+  %s = buffer.view %score[%o] : buffer -> view<7x256xf32>
+  %b = buffer.view %out_id[%o] : buffer -> view<7x32xi32>
+  %t = buffer.view %out_score[%o] : buffer -> view<7x32xf32>
+  %row = kernel.workgroup.id<x> : index
+  %self = kernel.workitem.id<x> : index
+  %lo = index.constant 0 : index
+  %up = index.constant 256 : index
+  %step = index.constant 1 : index
+  %zero = scalar.constant 0 : i32
+  %one = scalar.constant 1 : i32
+  %count = scalar.constant 32 : i32
+  %v = view.load %s[%row, %self] : view<7x256xf32> -> f32
+  %id = view.load %a[%row, %self] : view<7x256xi32> -> i32
+  %rank = scf.for %i = [%lo to %up step %step](%sum = %zero : i32) -> (i32) {
+    %other = view.load %s[%row, %i] : view<7x256xf32> -> f32
+    %other_id = view.load %a[%row, %i] : view<7x256xi32> -> i32
+    %high = scalar.cmpf ogt, %other, %v : f32
+    %equal = scalar.cmpf oeq, %other, %v : f32
+    %early = scalar.cmpi ult, %other_id, %id : i32
+    %tie = scalar.andi %equal, %early : i1
+    %precedes = scalar.ori %high, %tie : i1
+    %inc = scf.select %precedes, %one, %zero : i32
+    %total = scalar.addi %sum, %inc : i32
+    scf.yield %total : i32
+  }
+  %keep = scalar.cmpi ult, %rank, %count : i32
+  scf.if %keep {
+    %valid = scalar.assume %rank [range(%rank, 0, 31)] : i32
+    %where = index.cast %valid : i32 to index
+    view.store %id, %b[%row, %where] : i32, view<7x32xi32>
+    view.store %v, %t[%row, %where] : f32, view<7x32xf32>
+  }
+  kernel.return
+}
+
+
+
+
+
+
+kernel.def export("graph_codebook_sample") @graph_codebook_sample(%active: buffer) {
+  %n = index.constant 1 : index
+  %t = index.constant 256 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant 1 : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, 1)] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %n, %n) workgroup_size(%t, %n, %n) : index
+} launch(%shortlist: buffer, %unary: buffer, %features: buffer, %pred: buffer, %succ: buffer, %meta: buffer, %output: buffer, %confidence: buffer) {
+  %o = index.constant 0 : offset
+  %scratch_bytes = index.constant 512 : offset
+  %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
+  %old = buffer.view %scratch[%o] : buffer -> view<1xi32>
+  %o16 = index.constant 16 : offset
+  %o144 = index.constant 144 : offset
+  %o272 = index.constant 272 : offset
+  %o400 = index.constant 400 : offset
+  %logit = buffer.view %scratch[%o16] : buffer -> view<32xf32>
+  %ordered = buffer.view %scratch[%o144] : buffer -> view<32xi32>
+  %ordered_logit = buffer.view %scratch[%o272] : buffer -> view<32xf32>
+  %prob = buffer.view %scratch[%o400] : buffer -> view<20xf32>
+  %ids = buffer.view %shortlist[%o] : buffer -> view<7x32xi32>
+  %u = buffer.view %unary[%o] : buffer -> view<7x32xf32>
+  %f = buffer.view %features[%o] : buffer -> view<7x256xf32>
+  %p = buffer.view %pred[%o] : buffer -> view<262144x256xbf16>
+  %s = buffer.view %succ[%o] : buffer -> view<262144x256xbf16>
+  %m = buffer.view %meta[%o] : buffer -> view<3xi32>
+  %out = buffer.view %output[%o] : buffer -> view<7xi32>
+  %confidence_out = buffer.view %confidence[%o] : buffer -> view<7xf32>
+  %id = kernel.workitem.id<x> : index
+  %i0 = index.constant 0 : index
+  %i1 = index.constant 1 : index
+  %i7 = index.constant 7 : index
+  %i8 = index.constant 8 : index
+  %i20 = index.constant 20 : index
+  %i32 = index.constant 32 : index
+  %i256 = index.constant 256 : index
+  %zero = scalar.constant 0 : i32
+  %one = scalar.constant 1 : i32
+  %twenty = scalar.constant 20 : i32
+  %fzero = scalar.constant 0.0 : f32
+  %temp = scalar.constant 0.7 : f32
+  %conf = scalar.constant 0.95 : f32
+  %floor = scalar.constant -3.0e38 : f32
+  %mute = index.cmp eq, %id, %i0 : index
+  %small = index.cmp ult, %id, %i32 : index
+  %part = index.rem %id, %i8 : index
+  %pick = index.div %id, %i8 : index
+  %lead = index.cmp eq, %part, %i0 : index
+  %w8 = scalar.constant 8 : i32
+  %d1 = scalar.constant 1 : i32
+  %d2 = scalar.constant 2 : i32
+  %d4 = scalar.constant 4 : i32
+  %seed = view.load %m[0] : view<3xi32> -> i32
+  %position = view.load %m[1] : view<3xi32> -> i32
+  scf.if %mute {
+    %anchor = view.load %m[2] : view<3xi32> -> i32
+    view.store %anchor, %old[0] : i32, view<1xi32>
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  scf.for %step = [%i0 to %i7 step %i1] {
+    %previous32 = view.load %old[0] : view<1xi32> -> i32
+    %previous_safe = scalar.assume %previous32 [range(%previous32, 0, 262143)] : i32
+    %previous = index.cast %previous_safe : i32 to index
+    %chosen32 = view.load %ids[%step, %pick] : view<7x32xi32> -> i32
+    %chosen_safe = scalar.assume %chosen32 [range(%chosen32, 0, 262143)] : i32
+    %chosen = index.cast %chosen_safe : i32 to index
+    %partial = scf.for %i = [%part to %i256 step %i8](%sum = %fzero : f32) -> (f32) {
+      %pb = view.load %p[%previous, %i] : view<262144x256xbf16> -> bf16
+      %sb = view.load %s[%chosen, %i] : view<262144x256xbf16> -> bf16
+      %pf = scalar.extf %pb : bf16 to f32
+      %sf = scalar.extf %sb : bf16 to f32
+      %ff = view.load %f[%step, %i] : view<7x256xf32> -> f32
+      %m0 = scalar.mulf %pf, %ff : f32
+      %b0 = scalar.fptrunc %m0 : f32 to bf16
+      %c0 = scalar.extf %b0 : bf16 to f32
+      %result = scalar.fmaf %c0, %sf, %sum : f32
+      scf.yield %result : f32
+    }
+    %x1, %ok1 = kernel.subgroup.shuffle<xor> %partial, %d1, %w8 : f32, i32, i32
+    %a1 = scalar.addf %partial, %x1 : f32
+    %x2, %ok2 = kernel.subgroup.shuffle<xor> %a1, %d2, %w8 : f32, i32, i32
+    %a2 = scalar.addf %a1, %x2 : f32
+    %x4, %ok4 = kernel.subgroup.shuffle<xor> %a2, %d4, %w8 : f32, i32, i32
+    %a4 = scalar.addf %a2, %x4 : f32
+    scf.if %lead {
+      %edge = scalar.fptrunc %a4 : f32 to bf16
+      %e = scalar.extf %edge : bf16 to f32
+      %raw = view.load %u[%step, %pick] : view<7x32xf32> -> f32
+      %z = scalar.addf %raw, %e : f32
+      view.store %z, %logit[%pick] : f32, view<32xf32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.if %small {
+      %own = view.load %logit[%id] : view<32xf32> -> f32
+      %rank = scf.for %i = [%i0 to %i32 step %i1](%sum = %zero : i32) -> (i32) {
+        %s0 = view.load %logit[%i] : view<32xf32> -> f32
+        %high = scalar.cmpf ogt, %s0, %own : f32
+        %equal = scalar.cmpf oeq, %s0, %own : f32
+        %early = index.cmp ult, %i, %id : index
+        %tie = scalar.andi %equal, %early : i1
+        %yes = scalar.ori %high, %tie : i1
+        %inc = scf.select %yes, %one, %zero : i32
+        %next = scalar.addi %sum, %inc : i32
+        scf.yield %next : i32
+      }
+      %keep = scalar.cmpi ult, %rank, %twenty : i32
+      scf.if %keep {
+        %r = index.cast %rank : i32 to index
+        %token = view.load %ids[%step, %id] : view<7x32xi32> -> i32
+        view.store %token, %ordered[%r] : i32, view<32xi32>
+        view.store %own, %ordered_logit[%r] : f32, view<32xf32>
+      }
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %valid_mass = index.cmp ult, %id, %i20 : index
+    scf.if %valid_mass {
+      %best = view.load %ordered_logit[0] : view<32xf32> -> f32
+      %r = view.load %ordered_logit[%id] : view<32xf32> -> f32
+      %d = scalar.subf %r, %best : f32
+      %x = scalar.divf %d, %temp : f32
+      %value = scalar.expf<afn> %x : f32
+      view.store %value, %prob[%id] : f32, view<20xf32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    scf.if %mute {
+      %sum = scf.for %i = [%i0 to %i20 step %i1](%sum0 = %fzero : f32) -> (f32) {
+        %mass = view.load %prob[%i] : view<20xf32> -> f32
+        %new = scalar.addf %sum0, %mass : f32
+        scf.yield %new : f32
+      }
+      %budget = scalar.mulf %sum, %conf : f32
+      %step32 = index.cast %step : index to i32
+      %p0 = scalar.addi %position, %step32 : i32
+      %p1 = scalar.addi %p0, %one : i32
+      %tag = func.call @nemo_mix(%p1) : (i32) -> (i32)
+      %mixed_seed = scalar.xori %seed, %tag : i32
+      %key = func.call @nemo_mix(%mixed_seed) : (i32) -> (i32)
+      %maximum = view.load %ordered_logit[0] : view<32xf32> -> f32
+      %winner, %max_race, %used, %winning_mass, %nucleus_mass, %next_best = scf.for %r = [%i0 to %i20 step %i1](%win = %zero : i32, %score = %floor : f32, %cum = %fzero : f32, %wm = %fzero : f32, %nm = %fzero : f32, %runner = %floor : f32) -> (i32, f32, f32, f32, f32, f32) {
+        %token = view.load %ordered[%r] : view<32xi32> -> i32
+        %value = view.load %ordered_logit[%r] : view<32xf32> -> f32
+        %z = scalar.subf %value, %maximum : f32
+        %scaled = scalar.divf %z, %temp : f32
+        %noise = func.call @nemo_noise(%key, %token) : (i32, i32) -> (f32)
+        %race = scalar.addf %scaled, %noise : f32
+        %higher = scalar.cmpf ogt, %race, %score : f32
+        %eligible = scalar.cmpf olt, %cum, %budget : f32
+        %choose = scalar.andi %higher, %eligible : i1
+        %next = scf.select %choose, %token, %win : i32
+        %next_score = scf.select %choose, %race, %score : f32
+        %mass = view.load %prob[%r] : view<20xf32> -> f32
+        %ttl = scalar.addf %cum, %mass : f32
+        %winning = scf.select %choose, %mass, %wm : f32
+        %admitted = scf.select %eligible, %mass, %fzero : f32
+        %total = scalar.addf %nm, %admitted : f32
+        %runner_higher = scalar.cmpf ogt, %race, %runner : f32
+        %runner_eligible = scalar.andi %eligible, %runner_higher : i1
+        %runner_update = scf.select %runner_eligible, %race, %runner : f32
+        %runner_value = scf.select %choose, %score, %runner_update : f32
+        scf.yield %next, %next_score, %ttl, %winning, %total, %runner_value : i32, f32, f32, f32, f32, f32
+      }
+      view.store %winner, %out[%step] : i32, view<7xi32>
+      %probability = scalar.divf %winning_mass, %nucleus_mass : f32
+      // Estimate the chance of matching the target, conditional on a correct prefix.
+      // This changes only the number of guesses passed to verification.
+      %ceil6 = scalar.constant 6.0 : f32
+      %floor6 = scalar.constant -6.0 : f32
+      %ceil8 = scalar.constant 8.0 : f32
+      %unit = scalar.constant 1.0 : f32
+      %delta = scalar.subf %max_race, %next_best : f32
+      %gap = scalar.minnumf %delta, %ceil6 : f32
+      %runner_logit = view.load %ordered_logit[1] : view<32xf32> -> f32
+      %raw_gap = scalar.subf %maximum, %runner_logit : f32
+      %spread = scalar.minnumf %raw_gap, %ceil8 : f32
+      %not_low = scalar.maxnumf %max_race, %floor6 : f32
+      %draw_strength = scalar.minnumf %not_low, %ceil6 : f32
+      %beta0 = scalar.constant -1.5367092664 : f32
+      %beta1 = scalar.constant 1.4827692103 : f32
+      %beta2 = scalar.constant 0.2069566016 : f32
+      %beta3 = scalar.constant 0.4599951930 : f32
+      %beta4 = scalar.constant 0.0954339508 : f32
+      %fitted1 = scalar.fmaf %probability, %beta1, %beta0 : f32
+      %fitted2 = scalar.fmaf %gap, %beta2, %fitted1 : f32
+      %fitted3 = scalar.fmaf %spread, %beta3, %fitted2 : f32
+      %fitted4 = scalar.fmaf %draw_strength, %beta4, %fitted3 : f32
+      %z_neg = scalar.negf %fitted4 : f32
+      %survival_exp = scalar.expf<afn> %z_neg : f32
+      %denominator = scalar.addf %unit, %survival_exp : f32
+      %survival = scalar.divf %unit, %denominator : f32
+      view.store %survival, %confidence_out[%step] : f32, view<7xf32>
+      view.store %winner, %old[0] : i32, view<1xi32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  }
+  kernel.return
+}
+
+
+kernel.def export("dflash_offer_drafts") @dflash_offer_drafts(%active: buffer) {
+  %one = index.constant 1 : index
+  %lanes = index.constant 7 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant 1 : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, 1)] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %one, %one) workgroup_size(%lanes, %one, %one) : index
+} launch(%metadata: buffer, %tokens: buffer, %proposal: buffer, %status: buffer, %confidence: buffer) {
+  %o = index.constant 0 : offset
+  %r = index.constant 16 : offset
+  %header = buffer.view %metadata[%o] : buffer -> view<4xi32>
+  %record = buffer.view %metadata[%r] : buffer -> view<4x9xi32>
+  %proposals = buffer.view %proposal[%o] : buffer -> view<7xi32>
+  %certified = buffer.view %status[%o] : buffer -> view<7xi32>
+  %probability = buffer.view %confidence[%o] : buffer -> view<7xf32>
+  %i0 = index.constant 0 : index
+  %i1 = index.constant 1 : index
+  %j = kernel.workitem.id<x> : index
+  %one = scalar.constant 1 : i32
+  %zero = scalar.constant 0 : i32
+  %vocab = scalar.constant 262144 : i32
+  %spec_bit = scalar.constant 4 : i32
+  %spans = view.load %header[0] : view<4xi32> -> i32
+  %flags = view.load %record[0, 6] : view<4x9xi32> -> i32
+  %spec = scalar.andi %flags, %spec_bit : i32
+  %is_spec = scalar.cmpi ne, %spec, %zero : i32
+  %solo = scalar.cmpi eq, %spans, %one : i32
+  %valid_geometry = scalar.andi %solo, %is_spec : i1
+  %ordinal = index.add %j, %i1 : index
+  %slot32 = index.cast %ordinal : index to i32
+  %size = view.load %record[0, 0] : view<4x9xi32> -> i32
+  %within = scalar.cmpi ult, %slot32, %size : i32
+  %in_packet = scalar.andi %valid_geometry, %within : i1
+  scf.if %in_packet {
+    // Price each possible prefix against the extra cost of verifying it.
+    %cr_shift = scalar.constant 8 : i32
+    %cr_mask = scalar.constant 255 : i32
+    %cr_flags = scalar.shrui %flags, %cr_shift : i32
+    %cr_left = scalar.andi %cr_flags, %cr_mask : i32
+    %f0 = scalar.constant 0.0 : f32
+    %f1 = scalar.constant 1.0 : f32
+    %initial = scalar.constant -10.0 : f32
+    %i7 = index.constant 7 : index
+    %limit = scalar.minui %size, %cr_left : i32
+    %best_width, %best_score, %cumulative, %expected, %live = scf.for %k = [%i0 to %i7 step %i1](%length = %zero : i32, %score = %initial : f32, %prod = %f1 : f32, %sum = %f0 : f32, %valid = %one : i32) -> (i32, f32, f32, f32, i32) {
+      %kd = index.cast %k : index to i32
+      %n = scalar.addi %kd, %one : i32
+      %room = scalar.cmpi ult, %n, %limit : i32
+      %id_at_k = view.load %proposals[%k] : view<7xi32> -> i32
+      %cert = view.load %certified[%k] : view<7xi32> -> i32
+      %legal_id = scalar.cmpi ult, %id_at_k, %vocab : i32
+      %allowed = scalar.andi %room, %legal_id : i1
+      %admit = scf.select %allowed, %cert, %zero : i32
+      %current = scalar.andi %valid, %admit : i32
+      %eligible = scalar.cmpi ne, %current, %zero : i32
+      %p = view.load %probability[%k] : view<7xf32> -> f32
+      %joint = scalar.mulf %prod, %p : f32
+      %total = scalar.addf %sum, %joint : f32
+      %idx1 = index.constant 1 : index
+      %at1 = index.cmp eq, %k, %idx1 : index
+      %penalty1 = scalar.constant 0.257400000 : f32
+      %price1 = scf.select %at1, %penalty1, %f0 : f32
+      %idx2 = index.constant 2 : index
+      %at2 = index.cmp eq, %k, %idx2 : index
+      %penalty2 = scalar.constant 0.583830000 : f32
+      %price2 = scf.select %at2, %penalty2, %price1 : f32
+      %idx3 = index.constant 3 : index
+      %at3 = index.cmp eq, %k, %idx3 : index
+      %penalty3 = scalar.constant 0.894465000 : f32
+      %price3 = scf.select %at3, %penalty3, %price2 : f32
+      %idx4 = index.constant 4 : index
+      %at4 = index.cmp eq, %k, %idx4 : index
+      %penalty4 = scalar.constant 1.205100000 : f32
+      %price4 = scf.select %at4, %penalty4, %price3 : f32
+      %idx5 = index.constant 5 : index
+      %at5 = index.cmp eq, %k, %idx5 : index
+      %penalty5 = scalar.constant 1.567800000 : f32
+      %price5 = scf.select %at5, %penalty5, %price4 : f32
+      %idx6 = index.constant 6 : index
+      %at6 = index.cmp eq, %k, %idx6 : index
+      %penalty6 = scalar.constant 1.930500000 : f32
+      %price6 = scf.select %at6, %penalty6, %price5 : f32
+      %value = scalar.subf %total, %price6 : f32
+      %improved = scalar.cmpf ogt, %value, %score : f32
+      %take = scalar.andi %eligible, %improved : i1
+      %width = scf.select %take, %n, %length : i32
+      %best = scf.select %take, %value, %score : f32
+      scf.yield %width, %best, %joint, %total, %current : i32, f32, f32, f32, i32
+    }
+    %safe = scalar.cmpi ule, %slot32, %best_width : i32
+    %cursor = view.load %record[0, 4] : view<4x9xi32> -> i32
+    %dest = scalar.addi %cursor, %slot32 : i32
+    %bound = scalar.assume %dest [range(%dest, 0, 4095)] : i32
+    %di = index.cast %bound : i32 to index
+    %at = func.call @packet_offset(%metadata, %di) : (buffer, index) -> (offset)
+    %out = buffer.view %tokens[%at] : buffer -> view<1xi32>
+    %id = view.load %proposals[%j] : view<7xi32> -> i32
+    %nil = scalar.constant -1 : i32
+    %proposal_id = scf.select %safe, %id, %nil : i32
+    view.store %proposal_id, %out[0] : i32, view<1xi32>
+  }
+  kernel.return
+}

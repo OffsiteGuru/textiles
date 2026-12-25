@@ -1,0 +1,97 @@
+  // This fragment runs inside the eight-position verification command,
+  // before map_tokens_c8 reads the input. Keep the target packet layout,
+  // acceptance, replay and sampling logic unchanged.
+  %dc_fc = command.parameter %weights, "dflash.context.fc" : view<23592960xi8>
+  %dc_sf = command.parameter %weights, "dflash.context.sf" : view<1474560xi8>
+  %dc_norm = command.parameter %weights, "dflash.context.norm" : view<12288xi8>
+  %dc_kv = command.parameter %weights, "dflash.context.kv" : view<3932160xi8>
+  %dc_sk = command.parameter %weights, "dflash.context.sk" : view<245760xi8>
+  %dc_kn = command.parameter %weights, "dflash.context.kn" : view<2560xi8>
+  %dc_freq = command.parameter %weights, "dflash.context.freq" : view<256xi8>
+  %dg_embedding_bytes = index.constant 98304 : offset
+  %dg_embedding = buffer.alloca<global> align(256) %dg_embedding_bytes : buffer
+  %dg_pos_bytes = index.constant 4096 : offset
+  %dg_pos = buffer.alloca<global> align(256) %dg_pos_bytes : buffer
+  %dg_full_norm = command.parameter %weights, "dflash.graph.full_norm" : view<12288xi8>
+// @dflash layer_params
+  %dg_vocab_basis = command.parameter %weights, "dflash.graph.vocab_basis" : view<3145728xi8>
+  %dg_head_weights = command.parameter %weights, "dflash.graph.head_weights" : view<33554432xi8>
+  %dg_head_sample_weight = command.parameter %weights, "dflash.graph.head_sample_weight" : view<524288xi8>
+  %dg_head_sample_scale = command.parameter %weights, "dflash.graph.head_sample_scale" : view<32768xi8>
+  %dg_head_scale = command.parameter %weights, "dflash.graph.head_scale" : view<2097152xi8>
+  %dg_sel_weights = command.parameter %weights, "dflash.graph.sel_weights" : view<3145728xi8>
+  %dg_sel_meta_bytes = index.constant 12 : offset
+  %dg_sel_meta = buffer.alloca<global> align(256) %dg_sel_meta_bytes : buffer
+  %dg_sel_pred = command.parameter %weights, "dflash.graph.sel_pred" : view<134217728xi8>
+  %dg_sel_succ = command.parameter %weights, "dflash.graph.sel_succ" : view<134217728xi8>
+  %dg_state_bytes = index.constant 98304 : offset
+  %dg_state = buffer.alloca<global> align(256) %dg_state_bytes : buffer
+  %dg_normalized_bytes = index.constant 49152 : offset
+  %dg_normalized = buffer.alloca<global> align(256) %dg_normalized_bytes : buffer
+  %dg_conv_bytes = index.constant 49152 : offset
+  %dg_conv = buffer.alloca<global> align(256) %dg_conv_bytes : buffer
+  %dg_query_bytes = index.constant 65536 : offset
+  %dg_query = buffer.alloca<global> align(256) %dg_query_bytes : buffer
+  %dg_attended_bytes = index.constant 65536 : offset
+  %dg_attended = buffer.alloca<global> align(256) %dg_attended_bytes : buffer
+  %dg_att_half_bytes = index.constant 32768 : offset
+  %dg_att_half = buffer.alloca<global> align(256) %dg_att_half_bytes : buffer
+  %dg_active_bytes = index.constant 98304 : offset
+  %dg_active = buffer.alloca<global> align(256) %dg_active_bytes : buffer
+  %dg_hidden_bytes = index.constant 86016 : offset
+  %dg_hidden = buffer.alloca<global> align(256) %dg_hidden_bytes : buffer
+// @dflash layer_buffers
+  %dg_head_query_bytes = index.constant 4096 : offset
+  %dg_head_query = buffer.alloca<global> align(256) %dg_head_query_bytes : buffer
+  %dg_head_scores_bytes = index.constant 114688 : offset
+  %dg_head_scores = buffer.alloca<global> align(256) %dg_head_scores_bytes : buffer
+  %dg_head_reranked_bytes = index.constant 7168 : offset
+  %dg_head_reranked = buffer.alloca<global> align(256) %dg_head_reranked_bytes : buffer
+  %dg_head_threshold_bytes = index.constant 28 : offset
+  %dg_head_threshold = buffer.alloca<global> align(256) %dg_head_threshold_bytes : buffer
+  %dg_head_counts_bytes = index.constant 28 : offset
+  %dg_head_counts = buffer.alloca<global> align(256) %dg_head_counts_bytes : buffer
+  %dg_head_ids_bytes = index.constant 57344 : offset
+  %dg_head_ids = buffer.alloca<global> align(256) %dg_head_ids_bytes : buffer
+  %dg_head_values_bytes = index.constant 57344 : offset
+  %dg_head_values = buffer.alloca<global> align(256) %dg_head_values_bytes : buffer
+  %dg_head_out_bytes = index.constant 7168 : offset
+  %dg_head_out = buffer.alloca<global> align(256) %dg_head_out_bytes : buffer
+  %dg_head_status_bytes = index.constant 28 : offset
+  %dg_head_status = buffer.alloca<global> align(256) %dg_head_status_bytes : buffer
+  %dg_sel_ids_bytes = index.constant 896 : offset
+  %dg_sel_ids = buffer.alloca<global> align(256) %dg_sel_ids_bytes : buffer
+  %dg_sel_scores_bytes = index.constant 896 : offset
+  %dg_sel_scores = buffer.alloca<global> align(256) %dg_sel_scores_bytes : buffer
+  %dg_sel_q_bytes = index.constant 7168 : offset
+  %dg_sel_q = buffer.alloca<global> align(256) %dg_sel_q_bytes : buffer
+  %dg_sel_out_bytes = index.constant 28 : offset
+  %dg_sel_out = buffer.alloca<global> align(256) %dg_sel_out_bytes : buffer
+  %dg_geometry_bytes = index.constant 12 : offset
+  %dg_geometry = buffer.alloca<global> align(256) %dg_geometry_bytes : buffer
+  %dg_confidence_bytes = index.constant 28 : offset
+  %dg_confidence = buffer.alloca<global> align(256) %dg_confidence_bytes : buffer
+  %dg_layer0 = index.constant 0 : index
+  %dg_layer1 = index.constant 1 : index
+  %dg_layer2 = index.constant 2 : index
+  %dg_layer3 = index.constant 3 : index
+  %dg_layer4 = index.constant 4 : index
+  %dg_route_bytes = index.constant 4 : offset
+  %dg_route = buffer.alloca<global> align(256) %dg_route_bytes : buffer
+  kernel.launch @dflash_draft_metadata(%metadata, %tokens, %dg_geometry, %dg_sel_meta, %dg_route) : (buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @draft_limit_history(%draft_prior, %metadata, %dg_geometry, %dg_route) : (buffer, buffer, buffer, buffer)
+  kernel.launch @dflash_read_live_embedding[%dg_route](%w0, %dg_sel_meta, %dg_embedding) : [buffer](view<1610612736xi8>, buffer, buffer)
+  kernel.launch @dflash_live_phases[%dg_route](%dg_sel_meta, %dc_freq, %dg_pos) : [buffer](buffer, view<256xi8>, buffer)
+  kernel.launch @graph_seed[%dg_route](%dg_embedding, %dg_state) : [buffer](buffer, buffer)
+// @dflash layer_forward
+  kernel.launch @graph_finish[%dg_route](%dg_state, %dg_full_norm, %dg_hidden) : [buffer](buffer, view<12288xi8>, buffer)
+  kernel.launch @graph_vocab_basis[%dg_route](%dg_hidden, %dg_vocab_basis, %dg_head_query) : [buffer](buffer, view<3145728xi8>, buffer)
+  kernel.launch @project_sample[%dg_route](%dg_head_sample_weight, %dg_head_sample_scale, %dg_head_query, %dg_head_scores) : [buffer](view<524288xi8>, view<32768xi8>, buffer, buffer)
+  kernel.launch @sample_cutoff[%dg_route](%dg_head_scores, %dg_head_threshold, %dg_head_counts) : [buffer](buffer, buffer, buffer)
+  kernel.launch @compact_projection[%dg_route](%dg_head_weights, %dg_head_scale, %dg_head_query, %dg_head_threshold, %dg_head_counts, %dg_head_ids, %dg_head_values) : [buffer](view<33554432xi8>, view<2097152xi8>, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @certified_rank[%dg_route](%dg_head_counts, %dg_head_ids, %dg_head_values, %dg_head_out, %dg_head_status) : [buffer](buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @draft_rerank_7x256[%dg_route](%dg_hidden, %w1111, %dg_head_out, %dg_head_reranked) : [buffer](buffer, view<554708992xi8>, buffer, buffer)
+  kernel.launch @graph_select_project[%dg_route](%dg_hidden, %dg_sel_weights, %dg_sel_q) : [buffer](buffer, view<3145728xi8>, buffer)
+  kernel.launch @graph_top32[%dg_route](%dg_head_out, %dg_head_reranked, %dg_sel_ids, %dg_sel_scores) : [buffer](buffer, buffer, buffer, buffer)
+  kernel.launch @graph_codebook_sample[%dg_route](%dg_sel_ids, %dg_sel_scores, %dg_sel_q, %dg_sel_pred, %dg_sel_succ, %dg_sel_meta, %dg_sel_out, %dg_confidence) : [buffer](buffer, buffer, buffer, view<134217728xi8>, view<134217728xi8>, buffer, buffer, buffer)
+  kernel.launch @dflash_offer_drafts[%dg_route](%metadata, %tokens, %dg_sel_out, %dg_head_status, %dg_confidence) : [buffer](buffer, buffer, buffer, buffer, buffer)
