@@ -21,8 +21,9 @@ global.rodata.def @qt_w_root_w2_s = bytes("71745f707265705f77325f7363616c65735f6
 // === BEGIN QT_W1_SCALES_2B (patch_w6_w1_scales2b.py) ===
 // ".experts.ALL.w1.weight_scale"
 global.rodata.def @qt_w_suf_w1_s  = bytes("2e657870657274732e414c4c2e77312e7765696768745f7363616c65")
-// "qt_prep_w1_scales_2b"
+// "qt_prep_w1_scales_2b", "qt.w1s.input"
 global.rodata.def @qt_w_root_w1_s = bytes("71745f707265705f77315f7363616c65735f3262")
+global.rodata.def @qt_w_cfg_w1_s  = bytes("71742e7731732e696e707574")
 // === END QT_W1_SCALES_2B (patch_w6_w1_scales2b.py) ===
 
 func.def @qt_has_suffix(%s: buffer, %suf: buffer) -> (i1) {
@@ -68,12 +69,19 @@ func.def public @prepare_weight(%key: buffer) -> (i64) {
       %suf_w1s = global.load @qt_w_suf_w1_s : buffer
       %is_w1s = func.call @qt_has_suffix(%key, %suf_w1s) : (buffer, buffer) -> (i1)
       %r_w1s = scf.if %is_w1s -> (i64) {
-        // Omit @input so runtime loads raw 50,331,648 B into %data and runs
-        // @qt_prep_w1_scales_2b(%data) in-place (50,331,648 B allocation unchanged,
-        // 96 KiB/expert stride; normal W1 scale reads shrink to 32 KiB/expert).
-        %sz_w1s = scalar.constant 50331648 : i64
+        // Stage raw 50,331,648 B via @input and write 50,333,696 B (+2 KiB/layer for
+        // per-expert is_raw[512] lossless fallback flags; normal reads shrink 96 -> 32 KiB/expert).
+        %src_w1s = scalar.constant 0 : i32
+        %inl_w1s = scalar.constant 50331648 : i64
+        %al_w1s = scalar.constant 256 : i64
+        %kl_w1s = buffer.length %key
+        %kl64_w1s = index.cast %kl_w1s : offset to i64
+        %inoff_w1s = func.call @input(%src_w1s, %key, %z64, %kl64_w1s, %z64, %inl_w1s, %al_w1s) : (i32, buffer, i64, i64, i64, i64, i64) -> (i64)
         %rt_w1s = global.load @qt_w_root_w1_s : buffer
-        %_st_w1s = func.call @stage(%rt_w1s, %z64) : (buffer, i64) -> (i32)
+        %st_w1s = func.call @stage(%rt_w1s, %z64) : (buffer, i64) -> (i32)
+        %cf_w1s = global.load @qt_w_cfg_w1_s : buffer
+        func.call @config_i64(%st_w1s, %cf_w1s, %inoff_w1s) : (i32, buffer, i64)
+        %sz_w1s = scalar.constant 50333696 : i64
         scf.yield %sz_w1s : i64
       } else {
       %k_h = global.load @q1k_key : buffer
