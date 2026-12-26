@@ -4,10 +4,10 @@ This Loom 0.3.0 package for AMD Strix Halo (gfx1151) uses an
 optimized **mixed-precision WMMA + FP16-attention conversion** of the
 [stock checkpoint](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/tree/8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07)
 or the [abliterated checkpoint](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated/tree/945f590642a107e70afecc58303282876cf4a112)
-with **8 concurrent lanes × 1,048,576-token (1M) context via block-32 Q8_0 KV +
-indexer caches (`rows = 8`, `max_sessions = 8`, `context_capacity = 1048576`)**,
-**hybrid 6-gram + MTP speculative drafting (`draft_depth = 7`)**, and **in-place
-coalesced MXFP4 MoE packing (31 text files, 65.5 GiB)**. The Pixtral image component uses
+with **up to 16 concurrent sessions × 1,048,576-token (1M) context via
+block-32 Q8_0 KV + indexer caches (`rows = 8`, `max_sessions = 16`,
+`context_capacity = 1048576`)**, **hybrid 6-gram + MTP speculative drafting
+(`draft_depth = 7`)**, and **in-place coalesced MXFP4 MoE packing (31 text files, 65.5 GiB)**. The Pixtral image component uses
 one additional BF16 file (3.11 GiB) for the 30-layer encoder, 2 × 2 patch
 merger, and language adapter.
 The abliterated variant can reduce safeguards and affect accuracy. Review the
@@ -27,17 +27,18 @@ scales change their layout, not their values.
 
 The default graph uses:
 - **1M-context block-32 Q8_0 KV + indexer caches (`rows = 8`,
-  `max_sessions = 8`, `context_capacity = 1,048,576`)**: Each sparse attention
+  `max_sessions = 16`, `context_capacity = 1,048,576`)**: Each sparse attention
   layer stores symmetric block-32 Q8_0 planes (`i8` data + `f16` scales: 272 B/tok K,
   272 B/tok V, 136 B/tok indexer = 680 B/tok/layer vs 2,560 B/tok FP32, a
   3.76× compression). The planes live in Loom's paged cache, 64 positions to a
   page. A lane uses 6,120 bytes per token it holds, drafter included, so short
-  prompts need little memory and eight concurrent sessions fit comfortably in
+  prompts need little memory and up to 16 concurrent sessions fit comfortably in
   128 GiB UMA (lanes that share a prefix share its pages). Decode/verify score
-  kernels (`dsa*_score*`, including 8-slot `dsa16c_*` and `dsa8*_carry_*`) use
-  dynamic-bound strided loops with `max_pos >= 2048` zero-iteration short-
-  circuit, paired with streaming radix top-2048 selection (`dsa*_select_k`) over
-  up to 1M keys. Linear-attention states and attention accumulators remain FP32.
+  kernels (`dsa*_score*`, including 8-slot `dsa16c_*`, 16-slot `dsa32c_*`, and
+  `dsa{8,16p}*_carry_*`) use dynamic-bound strided loops with `max_pos >= 2048`
+  zero-iteration short-circuit, paired with streaming radix top-2048 selection
+  (`dsa*_select_k`) over up to 1M keys. Linear-attention states and attention
+  accumulators remain FP32.
 - **Prefill (4,096-token chunks, multi-span aware)**: Register-B BF16 WMMA
   routed experts (`pp_moe_w1` / `pp_moe_w2`) reading in-place coalesced MXFP4
   weights. A parallel histogram, prefix scan and scatter group routes by
@@ -71,22 +72,27 @@ The default graph uses:
   3 per lane (`sc == 2`) and skips the S=1 MTP neural pass via gated kernels
   (`*_g` + `mtp_short_head_{1,2,4,8}` early exit); on a miss it falls back to
   MTP drafting with zero prose regression.
-- **Compacted dynamic verification & warm (`v8c`, `v16c`, `warm_c32`, gap-free `vpf`)**:
+- **Compacted dynamic verification & warm (`v8c`, `v16c`, `v32c`, `warm_c32`, gap-free `vpf`)**:
   1–4-lane verification (`<= 8` live tokens) compacts into `v8c`; 5–8-lane
   verification (`<= 16` live tokens, each plain span `<= 8`) compacts into
-  `v16c` (`map_tokens_c16`, 2-barrier `v16c_gdp_fused`, `v16_moe_w1/w2`,
-  `dsa16c_*`, `p8` proposer). Mixed prefill+decode epochs exceeding the compact
-  capacity or containing a plain span longer than 8 tokens route cleanly through
-  gap-free `vpf_pack_meta` / `vpf_pack_tokens` / `vpf_scatter_export`.
+  `v16c` (`map_tokens_c16`, 2-barrier `v16c_gdp_fused`, full WMMA projections,
+  fused 1-WG `v16_moe_route_dedup`, indirect `v16_moe_w1`, split cold/hot WMMA
+  `v16_moe_w2_{cold,hot_wmma}`, `dsa16c_*`, WMMA `p8` proposer); 9–16-lane
+  verification (`<= 32` live tokens, each plain span `<= 8`) compacts into
+  2-M-tile `v32c` (`map_tokens_c32`, `v32c_gdp_fused`, 2-M-tile WMMA dense
+  projections & 453 MB LM head, `v32_moe_*`, `dsa32c_*`, `p16` proposer, and
+  16-slot DFlash2). Mixed prefill+decode epochs exceeding the compact capacity or
+  containing a plain span longer than 8 tokens route cleanly through gap-free
+  `vpf_pack_meta` / `vpf_pack_tokens` / `vpf_scatter_export`.
 
-It supports up to **8 concurrent requests**, a **1,048,576-token (1M)** context
-per lane and 4,096-token prefill chunks. The preset sets `rows` and
-`max_sessions` to 8. Do not set `HALOGEN_KV_SLOTS` above 8: it replaces that
-limit, and the kernels serve at most eight lanes. The installer defaults to
-`HALOGEN_KV_SLOTS=4` for conservative memory usage; pass `--slots 8` (or
-`--slots 2`) to `tools/install.py` to select 8 (or 2) concurrent sessions
-(all NemoChonk installs use Halogen 0.24.2). The installer sets a default output limit of
-8,192 tokens and a cap of 65,536 tokens.
+It supports up to **16 concurrent requests**, a **1,048,576-token (1M)** context
+per lane and 4,096-token prefill chunks. The preset sets `rows` to 8 and
+`max_sessions` to 16. Do not set `HALOGEN_KV_SLOTS` above 16: it replaces that
+limit, and the kernels serve at most 16 lanes. The installer defaults to
+`HALOGEN_KV_SLOTS=4` for conservative memory usage; pass `--slots 8`,
+`--slots 16`, or `--slots 2` to `tools/install.py` to select 8, 16, or 2
+concurrent sessions (all NemoChonk installs use Halogen 0.24.2). The installer
+sets a default output limit of 8,192 tokens and a cap of 65,536 tokens.
 
 ### Cache retention
 
