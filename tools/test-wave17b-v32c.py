@@ -1172,6 +1172,197 @@ def run_suite_dsa(loom_bin: str, device: str, src: str, tmp: Path, rng: np.rando
     print(f"GPU SUITE 5 PASS: full @dsa32c_* chain (rows 0..15) matched 2-pass @dsa16c_* across nlive={list(NLIVES)}")
 
 
+def run_suite_dsa_long(loom_bin: str, device: str, src: str, tmp: Path, rng: np.random.Generator) -> None:
+    """Suite 5B: Paged long-context @dsa32c_* chain across all 16 spans straddling pos 2047/2048 and beyond.
+
+    Exercises real sparse indexer scoring (@dsa32c_score) and radix top-2048 selection (@dsa32c_select_k)
+    across multi-page resident rows 0..15, comparing selected top-2048 IDs AND final attention outputs
+    against two @dsa16c_* passes (rows 0..7 and rows 8..15).
+    """
+    shared_pages = 30        # positions 0..1919 (shared prefix)
+    priv_pages_per_row = 12  # positions 1920..2687 (unique private pages per row 0..15)
+    total_pages = shared_pages + 16 * priv_pages_per_row  # 222 pages
+    pool_pos = total_pages * 64  # 14,208 slots (~9.66 MiB arena)
+
+    def patch_pool(code: str) -> str:
+        return code.replace(
+            "config.get @llm.pool : index",
+            f"index.constant {pool_pos} : index",
+        )
+
+    parts = [
+        _extract_func(src, "kv_map"),
+        _extract_func(src, "kv_row"),
+        _extract_func(src, "dsa8c_f32_to_sort_key"),
+    ]
+    for pfx in ("dsa16c", "dsa32c"):
+        for suf in ("proj_knorm", "append", "score", "select_k", "scores", "softmax", "value", "merge"):
+            parts.append(patch_pool(_extract_kernel(src, f"{pfx}_{suf}")))
+
+    arena_bytes = 680 * pool_pos
+    n_arena_i32 = arena_bytes // 4
+    k_off = 0
+    v_off = 256 * pool_pos
+    ic_off = 512 * pool_pos
+
+    blocks = 1048576 // 64
+    hdr_bytes = 16 * 40
+    tbl = np.zeros(hdr_bytes + 16 * blocks * 4, dtype=np.uint8)
+    origs = tbl[:hdr_bytes].view("<i8").reshape(16, 5)
+    maps = tbl[hdr_bytes:].view("<i4").reshape(16, blocks)
+    origs[:, 4] = hdr_bytes + np.arange(16, dtype="<i8") * blocks * 4
+    # Assign non-trivial permuted physical page IDs across shared prefix + private per-row pages
+    perm = rng.permutation(total_pages).astype("<i4")
+    for r in range(16):
+        maps[r, :shared_pages] = perm[:shared_pages]
+        p0 = shared_pages + r * priv_pages_per_row
+        maps[r, shared_pages : shared_pages + priv_pages_per_row] = perm[p0 : p0 + priv_pages_per_row]
+
+    tbl_lo = np.zeros(hdr_bytes + 16 * blocks * 4, dtype=np.uint8)
+    tbl_lo[:hdr_bytes].view("<i8").reshape(16, 5)[:, 4] = hdr_bytes + np.arange(16, dtype="<i8") * blocks * 4
+    tbl_lo[hdr_bytes:].view("<i4").reshape(16, blocks)[:8, :] = maps[:8, :]
+
+    tbl_hi = np.zeros(hdr_bytes + 16 * blocks * 4, dtype=np.uint8)
+    tbl_hi[:hdr_bytes].view("<i8").reshape(16, 5)[:, 4] = hdr_bytes + np.arange(16, dtype="<i8") * blocks * 4
+    tbl_hi[hdr_bytes:].view("<i4").reshape(16, blocks)[:8, :] = maps[8:16, :]
+
+    np.save(tmp / "dsal_tbl32.npy", tbl.view("<i4"))
+    np.save(tmp / "dsal_tbllo.npy", tbl_lo.view("<i4"))
+    np.save(tmp / "dsal_tblhi.npy", tbl_hi.view("<i4"))
+
+    arena_init = np.zeros(arena_bytes, dtype=np.uint8)
+    arena_init[: 640 * pool_pos] = rng.integers(0, 256, size=640 * pool_pos, dtype=np.uint8)
+    arena_init[640 * pool_pos :] = rng.uniform(0.005, 0.02, size=20 * pool_pos).astype("<f2").view(np.uint8)
+    np.save(tmp / "dsal_arena.npy", arena_init.view("<i4"))
+
+    q_in = rng.normal(0.0, 0.4, size=(32, 4096)).astype("<f4")
+    k_in = rng.normal(0.0, 0.4, size=(32, 256)).astype("<f4")
+    v_in = rng.normal(0.0, 0.4, size=(32, 256)).astype("<f4")
+    dk_in = rng.normal(0.0, 0.4, size=(32, 128)).astype("<f4")
+    iq_in = rng.normal(0.0, 0.4, size=(32, 512)).astype("<f4")
+    iw_in = rng.normal(0.0, 0.4, size=(32, 4)).astype("<f4")
+    g128 = _synth_bf16(1, 128, rng)
+    b128 = _synth_bf16(1, 128, rng)
+
+    for nm, arr in (("q", q_in), ("k", k_in), ("v", v_in), ("dk", dk_in), ("iq", iq_in), ("iw", iw_in)):
+        np.save(tmp / f"dsal_{nm}32.npy", arr.ravel().view("<i4"))
+        np.save(tmp / f"dsal_{nm}lo.npy", arr[:16].ravel().view("<i4"))
+        np.save(tmp / f"dsal_{nm}hi.npy", arr[16:].ravel().view("<i4"))
+    for nm, arr in (("g128", g128), ("b128", b128)):
+        np.save(tmp / f"dsal_{nm}.npy", arr)
+
+    # 16 spans x 2 tokens = 32 live tokens: explicitly test <2048, 2047/2048 straddle, and >2048 on rows 0..7 & 8..15
+    starts = [2046, 2047, 2048, 2049, 2050, 2111, 2175, 2240,
+              2046, 2047, 2048, 2049, 2112, 2200, 2368, 2558]
+    meta32 = np.zeros(4 + 16 * 9, dtype="<i4")
+    pm32 = np.zeros(N_V32_PM, dtype="<i4")
+    pos32 = np.full(32, -1, dtype="<i4")
+    row32 = np.full(32, -1, dtype="<i4")
+    meta32[0] = 16; pm32[0] = 32; pm32[1] = 16
+    for s, st in enumerate(starts):
+        cur = 2 * s
+        meta32[4 + s * 9 : 4 + (s + 1) * 9] = [2, st, 0, s, cur, 0, 1, 0, 0]
+        pm32[2 + s] = cur; pm32[18 + s] = 2
+        pos32[cur] = st; pos32[cur + 1] = st + 1
+        row32[cur] = s; row32[cur + 1] = s
+    np.save(tmp / "dsal_meta32.npy", meta32)
+    np.save(tmp / "dsal_pm32.npy", pm32)
+    np.save(tmp / "dsal_pos32.npy", pos32)
+    np.save(tmp / "dsal_row32.npy", row32)
+
+    for sfx, s0, s1 in (("lo", 0, 8), ("hi", 8, 16)):
+        m16 = np.zeros(4 + 8 * 9, dtype="<i4")
+        p16 = np.zeros(N_V16_PM, dtype="<i4")
+        pos16 = np.full(16, -1, dtype="<i4")
+        row16 = np.full(16, -1, dtype="<i4")
+        m16[0] = 8; p16[0] = 16; p16[1] = 8
+        for i, s in enumerate(range(s0, s1)):
+            st = starts[s]
+            cur = 2 * i
+            m16[4 + i * 9 : 4 + (i + 1) * 9] = [2, st, 0, i, cur, 0, 1, 0, 0]
+            p16[2 + i] = cur; p16[10 + i] = 2
+            pos16[cur] = st; pos16[cur + 1] = st + 1
+            row16[cur] = i; row16[cur + 1] = i
+        np.save(tmp / f"dsal_meta{sfx}.npy", m16)
+        np.save(tmp / f"dsal_pm{sfx}.npy", p16)
+        np.save(tmp / f"dsal_pos{sfx}.npy", pos16)
+        np.save(tmp / f"dsal_row{sfx}.npy", row16)
+
+    parts.append("check.case public @case_dsa_long_16spans {")
+    parts.append(f"  %ko = check.literal value({k_off}) : offset")
+    parts.append(f"  %vo = check.literal value({v_off}) : offset")
+    parts.append(f"  %io = check.literal value({ic_off}) : offset")
+    for nm, arr in (("g128", g128), ("b128", b128)):
+        parts.append(f'  %{nm} = check.file.read.npy path("{tmp / f"dsal_{nm}.npy"}") : tensor<{arr.size}xi32>')
+
+    for pfx, sfx, m, nmeta, npm, ntbl in (
+        ("dsa32c", "32", 32, 4 + 16 * 9, N_V32_PM, tbl.size // 4),
+        ("dsa16c", "lo", 16, 4 + 8 * 9, N_V16_PM, tbl_lo.size // 4),
+        ("dsa16c", "hi", 16, 4 + 8 * 9, N_V16_PM, tbl_hi.size // 4),
+    ):
+        parts.append(f'  %tbl_{sfx} = check.file.read.npy path("{tmp / f"dsal_tbl{sfx}.npy"}") : tensor<{ntbl}xi32>')
+        parts.append(f'  %ar_{sfx} = check.file.read.npy path("{tmp / "dsal_arena.npy"}") : tensor<{n_arena_i32}xi32>')
+        parts.append(f'  %meta_{sfx} = check.file.read.npy path("{tmp / f"dsal_meta{sfx}.npy"}") : tensor<{nmeta}xi32>')
+        parts.append(f'  %pm_{sfx} = check.file.read.npy path("{tmp / f"dsal_pm{sfx}.npy"}") : tensor<{npm}xi32>')
+        parts.append(f'  %pos_{sfx} = check.file.read.npy path("{tmp / f"dsal_pos{sfx}.npy"}") : tensor<{m}xi32>')
+        parts.append(f'  %row_{sfx} = check.file.read.npy path("{tmp / f"dsal_row{sfx}.npy"}") : tensor<{m}xi32>')
+        for nm, c in (("q", 4096), ("k", 256), ("v", 256), ("dk", 128), ("iq", 512), ("iw", 4)):
+            parts.append(f'  %{nm}_{sfx} = check.file.read.npy path("{tmp / f"dsal_{nm}{sfx}.npy"}") : tensor<{m*c}xi32>')
+        parts.append(f"  %isc_{sfx} = check.generate.fill value(0) : tensor<{m*1048576}xi32>")
+        parts.append(f"  %idx_{sfx} = check.generate.fill value(-1) : tensor<{m*2048}xi32>")
+        parts.append(f"  %asc_{sfx} = check.generate.fill value(0) : tensor<{m*16*2048}xi32>")
+        parts.append(f"  %apr_{sfx} = check.generate.fill value(0) : tensor<{m*16*2048}xi32>")
+        parts.append(f"  %apa_{sfx} = check.generate.fill value(0) : tensor<{m*16*16*256}xi32>")
+        parts.append(f"  %out_{sfx} = check.generate.fill value({SENTINEL_I32}) : tensor<{m*4096}xi32>")
+
+        parts.append(f"  kernel.launch @{pfx}_proj_knorm(%tbl_{sfx}, %dk_{sfx}, %g128, %b128, %ar_{sfx}, %io, %pos_{sfx}, %row_{sfx}) : (tensor<{ntbl}xi32>, tensor<{m*128}xi32>, tensor<{g128.size}xi32>, tensor<{b128.size}xi32>, tensor<{n_arena_i32}xi32>, offset, tensor<{m}xi32>, tensor<{m}xi32>)")
+        parts.append(f"  kernel.launch @{pfx}_append(%tbl_{sfx}, %pos_{sfx}, %row_{sfx}, %k_{sfx}, %v_{sfx}, %ar_{sfx}, %ko, %vo) : (tensor<{ntbl}xi32>, tensor<{m}xi32>, tensor<{m}xi32>, tensor<{m*256}xi32>, tensor<{m*256}xi32>, tensor<{n_arena_i32}xi32>, offset, offset)")
+        parts.append(f"  kernel.launch @{pfx}_score(%tbl_{sfx}, %meta_{sfx}, %pm_{sfx}, %iq_{sfx}, %iw_{sfx}, %ar_{sfx}, %io, %isc_{sfx}) : (tensor<{ntbl}xi32>, tensor<{nmeta}xi32>, tensor<{npm}xi32>, tensor<{m*512}xi32>, tensor<{m*4}xi32>, tensor<{n_arena_i32}xi32>, offset, tensor<{m*1048576}xi32>)")
+        parts.append(f"  kernel.launch @{pfx}_select_k(%pos_{sfx}, %isc_{sfx}, %idx_{sfx}, %pm_{sfx}) : (tensor<{m}xi32>, tensor<{m*1048576}xi32>, tensor<{m*2048}xi32>, tensor<{npm}xi32>)")
+        parts.append(f"  kernel.launch @{pfx}_scores(%tbl_{sfx}, %pos_{sfx}, %q_{sfx}, %ar_{sfx}, %idx_{sfx}, %asc_{sfx}, %row_{sfx}, %ko, %pm_{sfx}) : (tensor<{ntbl}xi32>, tensor<{m}xi32>, tensor<{m*4096}xi32>, tensor<{n_arena_i32}xi32>, tensor<{m*2048}xi32>, tensor<{m*16*2048}xi32>, tensor<{m}xi32>, offset, tensor<{npm}xi32>)")
+        parts.append(f"  kernel.launch @{pfx}_softmax(%asc_{sfx}, %apr_{sfx}, %pm_{sfx}) : (tensor<{m*16*2048}xi32>, tensor<{m*16*2048}xi32>, tensor<{npm}xi32>)")
+        parts.append(f"  kernel.launch @{pfx}_value(%tbl_{sfx}, %pos_{sfx}, %apr_{sfx}, %ar_{sfx}, %idx_{sfx}, %apa_{sfx}, %row_{sfx}, %vo, %pm_{sfx}) : (tensor<{ntbl}xi32>, tensor<{m}xi32>, tensor<{m*16*2048}xi32>, tensor<{n_arena_i32}xi32>, tensor<{m*2048}xi32>, tensor<{m*16*16*256}xi32>, tensor<{m}xi32>, offset, tensor<{npm}xi32>)")
+        parts.append(f"  kernel.launch @{pfx}_merge(%apa_{sfx}, %out_{sfx}, %pm_{sfx}, %pos_{sfx}) : (tensor<{m*16*16*256}xi32>, tensor<{m*4096}xi32>, tensor<{npm}xi32>, tensor<{m}xi32>)")
+        parts.append(f'  check.file.write.npy value(%idx_{sfx}) path("dsal_idx_{sfx}.npy") mode(always) : tensor<{m*2048}xi32>')
+        parts.append(f'  check.file.write.npy value(%out_{sfx}) path("dsal_out_{sfx}.npy") mode(always) : tensor<{m*4096}xi32>')
+    parts.append("  check.return")
+    parts.append("}")
+
+    _run_loom_test(loom_bin, device, "\n".join(parts) + "\n", tmp, "suite_dsa_long")
+
+    idx32 = np.load(tmp / "dsal_idx_32.npy").reshape(32, 2048)
+    idxlo = np.load(tmp / "dsal_idx_lo.npy").reshape(16, 2048)
+    idxhi = np.load(tmp / "dsal_idx_hi.npy").reshape(16, 2048)
+    idx_ref = np.concatenate([idxlo, idxhi], axis=0)
+    assert np.array_equal(idx32, idx_ref), (
+        f"dsa32c long-ctx selected IDs mismatch: {(idx32 != idx_ref).sum()} diffs across 32x2048"
+    )
+    # Prove sparse scoring + top-k selection actually ran on >=2048 tokens (including rows 8..15)
+    seq2048 = np.arange(2048, dtype="<i4")
+    for t in range(32):
+        p = int(pos32[t])
+        if p >= 2048:
+            assert not np.array_equal(np.sort(idx32[t]), seq2048), (
+                f"tok {t} (pos={p}) returned sequential 0..2047 instead of sparse top-k!"
+            )
+            assert int(idx32[t].max()) >= 2048 and int(idx32[t].max()) <= p, (
+                f"tok {t} (pos={p}) max selected id {int(idx32[t].max())} out of [2048, {p}]"
+            )
+        else:
+            assert np.array_equal(idx32[t, : p + 1], np.arange(p + 1, dtype="<i4")), (
+                f"tok {t} (pos={p}) short boundary mismatch"
+            )
+
+    out32 = np.load(tmp / "dsal_out_32.npy").view("<f4").reshape(32, 4096)
+    outlo = np.load(tmp / "dsal_out_lo.npy").view("<f4").reshape(16, 4096)
+    outhi = np.load(tmp / "dsal_out_hi.npy").view("<f4").reshape(16, 4096)
+    _check_2pass_parity("dsa32c_long_chain", out32, outlo, outhi, 32, atol=1e-4, rtol=1e-4)
+    print(
+        f"GPU SUITE 5B PASS: paged long-ctx @dsa32c_* (16 spans, pos 2046..2559, rows 0..15) "
+        f"bit-exact top-2048 IDs & output parity vs 2-pass @dsa16c_*"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--static-only", action="store_true", help="run static checks only (no GPU)")
@@ -1195,6 +1386,7 @@ def main() -> None:
         run_suite_moe(loom_bin, args.device, llm_src, tmp, rng)
         run_suite_gdp(loom_bin, args.device, llm_src, tmp, rng)
         run_suite_dsa(loom_bin, args.device, llm_src, tmp, rng)
+        run_suite_dsa_long(loom_bin, args.device, llm_src, tmp, rng)
 
     print("ALL WAVE 17B GPU PARITY SUITES PASSED!")
 

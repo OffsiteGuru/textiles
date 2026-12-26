@@ -178204,7 +178204,14 @@ command.def public @llm_advance() launch(%weights: buffer, %residual: buffer, %m
   %apf_predh_b = index.constant 196608 : offset
   %apf_predh = buffer.alloca<global> align(256) %apf_predh_b : buffer
   kernel.launch @advance_gather_last_4096(%metadata, %apf_pref_t9, %apf_predh) : (buffer, buffer, buffer)
-  kernel.launch @v16_q4_linear_262144x3072(%apf_predh, %w1111, %adv_log) : (buffer, view<521162752xi8>, buffer)
+  %apf_spans = config.get @llm.spans : index
+  %apf_c8 = index.constant 8 : index
+  %apf_le8 = index.cmp ule, %apf_spans, %apf_c8 : index
+  scf.if %apf_le8 {
+    kernel.launch @v8_q4_linear_262144x3072(%apf_predh, %w1111, %adv_log) : (buffer, view<521162752xi8>, buffer)
+  } else {
+    kernel.launch @v16_q4_linear_262144x3072(%apf_predh, %w1111, %adv_log) : (buffer, view<521162752xi8>, buffer)
+  }
   kernel.launch @ctx_advance_16(%adv_log, %metadata, %residual) : (buffer, buffer, buffer)
   kernel.launch @spec_export_1024(%apf_pref_t9, %residual) : (buffer, buffer)
       }
