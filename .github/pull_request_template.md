@@ -1,3 +1,7 @@
+<!-- Does this make an existing program faster? Use the performance template instead:
+     add ?template=performance.md to the address of this page (&template=performance.md if it
+     already has a ?), or run: gh pr create --template performance.md -->
+
 ## Program
 
 - Folder: `programs/<author>/<program>/`
