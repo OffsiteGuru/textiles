@@ -266,6 +266,30 @@ def build_test_cases(rng: np.random.Generator) -> list[dict]:
     return cases
 
 
+def _specialize_for_loom_test(body: str, nx: int, ny: int, nt: int) -> str:
+    """Strip (%lc_cnt: buffer) launch-config arg for loom-test check.case.
+
+    loom-test cannot bind a buffer launch-geometry argument; llm.loom retains
+    the real AQL indirect (%lc_cnt: buffer) config for runtime execution. Both
+    v16_moe_w2_cold (e32 >= 0) and v16_moe_w2_hot_wmma (e32 >= 0 && cnt32 > 0)
+    guard inactive workgroups in their kernel bodies via the -1/0 sentinels
+    written by @v16_moe_route_dedup.
+    """
+    assert "(%lc_cnt: buffer) {" in body, "Expected indirect (%lc_cnt: buffer) header"
+    sig, rest = body.split("(%lc_cnt: buffer) {", 1)
+    _, launch_body = rest.split("} launch(", 1)
+    header = (
+        f"{sig}() {{\n"
+        f"  %nx = index.constant {nx} : index\n"
+        f"  %ny = index.constant {ny} : index\n"
+        f"  %nt = index.constant {nt} : index\n"
+        f"  %c1_cfg = index.constant 1 : index\n"
+        f"  kernel.launch.config workgroups(%nx, %ny, %c1_cfg) workgroup_size(%nt, %c1_cfg, %c1_cfg) : index\n"
+        f"}} launch("
+    )
+    return header + launch_body
+
+
 def build_loom_test_ir(src: str, cases: list[dict], tmp: Path) -> str:
     """Assemble standalone MLIR module with baseline + Wave 15A kernels and all check.cases."""
     parts = []
@@ -300,16 +324,16 @@ def build_loom_test_ir(src: str, cases: list[dict], tmp: Path) -> str:
     ):
         parts.append(_extract_func(src, fn))
 
-    # Baseline + Candidate kernels
+    # Baseline + Candidate kernels (specialize indirect launch configs for loom-test)
     for k in (
         "v16_moe_route",
         "v16_moe_dedup",
         "v16_moe_w2",
         "v16_moe_route_dedup",
-        "v16_moe_w2_cold",
-        "v16_moe_w2_hot_wmma",
     ):
         parts.append(_extract_kernel(src, k))
+    parts.append(_specialize_for_loom_test(_extract_kernel(src, "v16_moe_w2_cold"), nx=6, ny=160, nt=128))
+    parts.append(_specialize_for_loom_test(_extract_kernel(src, "v16_moe_w2_hot_wmma"), nx=12, ny=40, nt=128))
 
     sentinel_i32 = int(np.float32(-999.0).view("<i4"))
 
@@ -361,12 +385,12 @@ def build_loom_test_ir(src: str, cases: list[dict], tmp: Path) -> str:
             f"tensor<{N_PLAN_ALL}xi32>, tensor<{N_PLAN_COLD}xi32>, tensor<{N_PLAN_HOT}xi32>, tensor<{N_PLAN_CNT}xi32>)"
         )
         parts.append(
-            f"  kernel.launch @v16_moe_w2_cold[%plan_cnt](%x, %w2, %s2, %plan_cold, %y_new) : "
-            f"[tensor<{N_PLAN_CNT}xi32>](tensor<{N_X}xi32>, tensor<{N_W2}xi32>, tensor<{N_S2}xi32>, tensor<{N_PLAN_COLD}xi32>, tensor<{N_Y}xi32>)"
+            f"  kernel.launch @v16_moe_w2_cold(%x, %w2, %s2, %plan_cold, %y_new) : "
+            f"(tensor<{N_X}xi32>, tensor<{N_W2}xi32>, tensor<{N_S2}xi32>, tensor<{N_PLAN_COLD}xi32>, tensor<{N_Y}xi32>)"
         )
         parts.append(
-            f"  kernel.launch @v16_moe_w2_hot_wmma[%plan_cnt](%x, %w2, %s2, %plan_hot, %y_new) : "
-            f"[tensor<{N_PLAN_CNT}xi32>](tensor<{N_X}xi32>, tensor<{N_W2}xi32>, tensor<{N_S2}xi32>, tensor<{N_PLAN_HOT}xi32>, tensor<{N_Y}xi32>)"
+            f"  kernel.launch @v16_moe_w2_hot_wmma(%x, %w2, %s2, %plan_hot, %y_new) : "
+            f"(tensor<{N_X}xi32>, tensor<{N_W2}xi32>, tensor<{N_S2}xi32>, tensor<{N_PLAN_HOT}xi32>, tensor<{N_Y}xi32>)"
         )
 
         # Write outputs for Python verification
