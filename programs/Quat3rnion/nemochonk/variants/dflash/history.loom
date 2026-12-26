@@ -1,6 +1,33 @@
 // One descriptor for the immediately preceding single-span dispatch.
 // Fields are valid length, exclusive end, physical row and seed. The K/V
 // rows live at 51036416. The descriptor follows the 4 x 10 MiB ring.
+// Proposal reads the live record. Verify and prefill read its snapshot.
+// A request boundary invalidates an otherwise identical row, seed and position.
+func.def inline @draft_history_length(%saved: view<4xi32>, %meta: buffer) -> (i32) {
+  %zero = scalar.constant 0 : i32
+  %at_records = index.constant 16 : offset
+  %records = buffer.view %meta[%at_records] : buffer -> view<4x9xi32>
+  %owner = view.load %records[0, 3] : view<4x9xi32> -> i32
+  %seed = view.load %records[0, 8] : view<4x9xi32> -> i32
+  %start = view.load %records[0, 1] : view<4x9xi32> -> i32
+  %flags = view.load %records[0, 6] : view<4x9xi32> -> i32
+  %reset_bit = scalar.constant 64 : i32
+  %reset = scalar.andi %flags, %reset_bit : i32
+  %same_request = scalar.cmpi eq, %reset, %zero : i32
+  %old_length = view.load %saved[0] : view<4xi32> -> i32
+  %old_end = view.load %saved[1] : view<4xi32> -> i32
+  %old_owner = view.load %saved[2] : view<4xi32> -> i32
+  %old_seed = view.load %saved[3] : view<4xi32> -> i32
+  %same_row = scalar.cmpi eq, %owner, %old_owner : i32
+  %same_seed = scalar.cmpi eq, %seed, %old_seed : i32
+  %next = scalar.cmpi eq, %start, %old_end : i32
+  %same = scalar.andi %same_seed, %same_row : i1
+  %adjacent = scalar.andi %same, %next : i1
+  %continuous = scalar.andi %same_request, %adjacent : i1
+  %length = scf.select %continuous, %old_length, %zero : i32
+  func.return %length : i32
+}
+
 kernel.def export("draft_reset_epoch") @draft_reset_epoch() {
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
@@ -10,7 +37,7 @@ kernel.def export("draft_reset_epoch") @draft_reset_epoch() {
   %state = buffer.view %residual[%at] : buffer -> view<4xi32>
   %saved = buffer.view %prior[%origin] : buffer -> view<4xi32>
   %zero = scalar.constant 0 : i32
-  // Prefill and seam may follow a cache restore. Never inherit history here.
+  // A seam rewrites the final token without publishing draft K/V.
   view.store %zero, %saved[0] : i32, view<4xi32>
   view.store %zero, %saved[1] : i32, view<4xi32>
   view.store %zero, %saved[2] : i32, view<4xi32>
@@ -49,19 +76,8 @@ kernel.def export("draft_limit_history") @draft_limit_history() {
   %zero = scalar.constant 0 : i32
   %at_records = index.constant 16 : offset
   %records = buffer.view %meta[%at_records] : buffer -> view<4x9xi32>
-  %owner = view.load %records[0, 3] : view<4x9xi32> -> i32
-  %seed = view.load %records[0, 8] : view<4x9xi32> -> i32
   %start = view.load %records[0, 1] : view<4x9xi32> -> i32
-  %old_length = view.load %saved[0] : view<4xi32> -> i32
-  %old_end = view.load %saved[1] : view<4xi32> -> i32
-  %old_owner = view.load %saved[2] : view<4xi32> -> i32
-  %old_seed = view.load %saved[3] : view<4xi32> -> i32
-  %same_row = scalar.cmpi eq, %owner, %old_owner : i32
-  %same_seed = scalar.cmpi eq, %seed, %old_seed : i32
-  %next = scalar.cmpi eq, %start, %old_end : i32
-  %same = scalar.andi %same_seed, %same_row : i1
-  %continuous = scalar.andi %same, %next : i1
-  %length = scf.select %continuous, %old_length, %zero : i32
+  %length = func.call @draft_history_length(%saved, %meta) : (view<4xi32>, buffer) -> (i32)
   %g = buffer.view %geometry[%origin] : buffer -> view<3xi32>
   %flag = buffer.view %route[%origin] : buffer -> view<1xi32>
   %begin = scalar.subi %start, %length : i32
@@ -88,16 +104,7 @@ kernel.def export("draft_publish_8") @draft_publish_8() {
   %owner = view.load %records[0, 3] : view<4x9xi32> -> i32
   %seed = view.load %records[0, 8] : view<4x9xi32> -> i32
   %start = view.load %records[0, 1] : view<4x9xi32> -> i32
-  %old_length = view.load %saved[0] : view<4xi32> -> i32
-  %old_end = view.load %saved[1] : view<4xi32> -> i32
-  %old_owner = view.load %saved[2] : view<4xi32> -> i32
-  %old_seed = view.load %saved[3] : view<4xi32> -> i32
-  %same_row = scalar.cmpi eq, %owner, %old_owner : i32
-  %same_seed = scalar.cmpi eq, %seed, %old_seed : i32
-  %next = scalar.cmpi eq, %start, %old_end : i32
-  %same = scalar.andi %same_seed, %same_row : i1
-  %continuous = scalar.andi %same, %next : i1
-  %length = scf.select %continuous, %old_length, %zero : i32
+  %length = func.call @draft_history_length(%saved, %meta) : (view<4xi32>, buffer) -> (i32)
   // Publish only positions actually written by the immediately preceding scatter.
   %positions_view = buffer.view %positions[%origin] : buffer -> view<8xi32>
   %lo = index.constant 0 : index
@@ -140,16 +147,7 @@ kernel.def export("draft_publish_2048") @draft_publish_2048() {
   %owner = view.load %records[0, 3] : view<4x9xi32> -> i32
   %seed = view.load %records[0, 8] : view<4x9xi32> -> i32
   %start = view.load %records[0, 1] : view<4x9xi32> -> i32
-  %old_length = view.load %saved[0] : view<4xi32> -> i32
-  %old_end = view.load %saved[1] : view<4xi32> -> i32
-  %old_owner = view.load %saved[2] : view<4xi32> -> i32
-  %old_seed = view.load %saved[3] : view<4xi32> -> i32
-  %same_row = scalar.cmpi eq, %owner, %old_owner : i32
-  %same_seed = scalar.cmpi eq, %seed, %old_seed : i32
-  %next = scalar.cmpi eq, %start, %old_end : i32
-  %same = scalar.andi %same_seed, %same_row : i1
-  %continuous = scalar.andi %same, %next : i1
-  %length = scf.select %continuous, %old_length, %zero : i32
+  %length = func.call @draft_history_length(%saved, %meta) : (view<4xi32>, buffer) -> (i32)
   // Publish only positions actually written by the immediately preceding scatter.
   %positions_view = buffer.view %positions[%origin] : buffer -> view<2048xi32>
   %lo = index.constant 0 : index

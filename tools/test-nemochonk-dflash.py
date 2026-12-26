@@ -54,14 +54,24 @@ def check_package(tmp):
     text = (package / "program/llm.loom").read_text()
     assert text == (tmp / "abliterated/program/llm.loom").read_text()
     assert "// @dflash " not in text
-    assert text.count("kernel.launch @draft_reset_epoch(") == 2
-    assert text.count("kernel.launch @draft_begin_epoch(") == 1
+    assert text.count("kernel.launch @draft_reset_epoch(") == 1
+    assert text.count("kernel.launch @draft_begin_epoch(") == 2
     assert text.count("kernel.launch @draft_limit_history(") == 1
     assert text.count("kernel.launch @draft_publish_8(") == 4
     assert text.count("kernel.launch @draft_publish_2048(") == 1
     end = 51036416 + 4 * 5 * 2048 * 4 * 128 * 2
-    assert text.count(f"index.constant {end} : offset") == 4
+    assert text.count(f"index.constant {end} : offset") == 5
     assert f"scalar.constant {end + 16} : i64" in (package / "program/storage.loom").read_text()
+
+    # git apply can exit successfully while skipping all files in a nested destination.
+    checkout = tmp / "enclosing"
+    subprocess.run(["git", "init", "-q", checkout], check=True)
+    nested = checkout / "models" / "staged"
+    shutil.copytree(SOURCE, nested)
+    draft.apply_sources(nested)
+    for path in ("program/llm.loom", "program/storage.loom", "program/control.loom"):
+        assert (package / path).read_bytes() != (SOURCE / path).read_bytes(), path
+        assert (nested / path).read_bytes() == (package / path).read_bytes(), path
 
     # Fail if an overlay edit accidentally changes an existing sampler or verifier kernel.
     def kernels(source):
@@ -193,21 +203,25 @@ def kernel(text, name):
     return body.replace("index.constant 92979456 : offset", "index.constant 0 : offset")
 
 
-def metadata(start, size=8, spans=1, owner=0, seed=4279, credit=8):
+def metadata(start, size=8, spans=1, owner=0, seed=4279, credit=8, fresh=False):
     meta = np.zeros(40, "<i4")
-    meta[:4] = [spans, 2, 0, 8]
+    meta[:4] = [spans, 2, 0, spans * size]
+    flags = (4 | (credit << 8) if credit else 0) | (64 if fresh else 0)
     for i in range(spans):
         at = 4 + 9 * i
-        meta[at : at + 9] = [size, start, 0, owner + i, i * size, 0, 4 | (credit << 8), 0, seed]
+        meta[at : at + 9] = [size, start, 0, owner + i, i * size, 0, flags, 0, seed]
     return meta
 
 
 def gpu_checks(text, tmp):
-    start = text.index("func.def inline @packet_offset(")
-    code = [text[start : text.index("\n}", start) + 2]]
+    code = []
+    for name in ("packet_offset", "draft_history_length"):
+        start = text.index(f"func.def inline @{name}(")
+        code.append(text[start : text.index("\n}", start) + 2])
     for name in (
         "certified_rank",
         "graph_top32",
+        "dflash_prompt_map_8",
         "dflash_prompt_map_2048",
         "dflash_commit_map",
         "dflash_draft_metadata",
@@ -286,13 +300,13 @@ def gpu_checks(text, tmp):
         )
     ):
         case(f"prefill_{i}")
-        data("meta", metadata(begin, count, spans))
+        data("meta", metadata(begin, count, spans, credit=0, fresh=True))
         data("omega", np.ones(64, "<f4"))
         data("positions", fill(2048, -7))
         data("phase", np.zeros(2048 * 128, "<f4"))
         data("state", ints(512, begin, 0, 4279))
         data("prior", fill(4))
-        call("draft_reset_epoch", "state", "prior")
+        call("draft_begin_epoch", "state", "prior")
         call("dflash_prompt_map_2048", "meta", "omega", "positions", "phase")
         call("draft_publish_2048", "state", "prior", "meta", "positions")
         length = min(2048, count) if spans == 1 else 0
@@ -317,6 +331,24 @@ def gpu_checks(text, tmp):
         call("draft_limit_history", "prior", "nextmeta", "geo", "flag")
         check("geo", ints(length, start - length, 0))
         check("flag", ints(int(length > 0)))
+        end()
+
+    # A one-token tail retains the 4096-token prefill's suffix only within the
+    # same request. Restoring at the exact same row, seed and position is new.
+    for fresh, retained in ((False, 2048), (True, 1)):
+        case(f"prefill_tail_{retained}")
+        data("first", metadata(0, 4096, credit=0, fresh=True))
+        data("tail", metadata(4096, 1, credit=0, fresh=fresh))
+        data("state", fill(4, 0))
+        data("prior", fill(4))
+        data("omega", np.ones(64, "<f4"))
+        for name, rows in (("first", 2048), ("tail", 8)):
+            data(name + "_pos", fill(rows))
+            data(name + "_phase", np.zeros(rows * 128, "<f4"))
+            call("draft_begin_epoch", "state", "prior")
+            call(f"dflash_prompt_map_{rows}", name, "omega", name + "_pos", name + "_phase")
+            call(f"draft_publish_{rows}", "state", "prior", name, name + "_pos")
+        check("state", ints(retained, 4097, 0, 4279))
         end()
 
     # Reassign the same physical slot, change the seed, skip a packet, wrap
@@ -372,18 +404,23 @@ def gpu_checks(text, tmp):
     end()
 
     history = [1, 2, 3, 4, 5, 6, 99, 1, 2, 3, 4, 5, 6, 42, 43, 1, 2, 3, 4, 5]
-    for i, (size, credit, score, matched, need, enabled) in enumerate(
+    for i, (size, credit, score, matched, need, enabled, prior) in enumerate(
         (
-            (8, 8, -8, True, 0, 0),
-            (8, 8, -8, False, 5, 0),
-            (8, 8, 20, False, 0, 1),
-            (2, 8, 20, False, 1, 0),
-            (8, 2, 20, False, 1, 0),
-            (1, 1, 20, False, 0, 0),
+            (8, 8, -8, True, 0, 0, "valid"),
+            (8, 8, -8, False, 5, 0, "valid"),
+            (8, 8, 20, False, 0, 1, "valid"),
+            (2, 8, 20, False, 1, 0, "valid"),
+            (8, 2, 20, False, 1, 0, "valid"),
+            (1, 1, 20, False, 0, 0, "valid"),
+            # A seam invalidates DFlash even when the adaptive score is high.
+            (8, 8, 20, True, 0, 0, "seam"),
+            (8, 8, 20, False, 5, 0, "seam"),
+            (8, 8, 20, False, 5, 0, "gap"),
+            (8, 8, 20, False, 5, 0, "rebind"),
         )
     ):
-        case(f"proposer_{i}")
-        data("meta", metadata(len(history), size, owner=3, credit=credit))
+        case(f"proposer_{i}_{prior}")
+        data("meta", metadata(len(history), size, owner=3, credit=credit, fresh=prior == "rebind"))
         carry = np.zeros((4, 332032 // 4), "<i4")
         carry[3, 331776 // 4 : 331776 // 4 + 4] = [len(history) - 2, score, 4279, 46170001]
         if matched:
@@ -393,7 +430,12 @@ def gpu_checks(text, tmp):
         tokens[0] = 6
         data("tok", tokens)
         data("need", fill(1))
-        call("ngram_propose_1", "meta", "tok", "carry", "need")
+        prev_end = len(history) - 1 if prior == "gap" else len(history)
+        data("state", ints(prev_end, prev_end, 3, 4279))
+        data("prior", fill(4))
+        if prior == "seam":
+            call("draft_reset_epoch", "state", "prior")
+        call("ngram_propose_1", "meta", "tok", "carry", "need", "state")
         if matched:
             tokens[1:8] = [42, 43, 1, 2, 3, 4, 5]
         check("tok", tokens)
@@ -401,11 +443,13 @@ def gpu_checks(text, tmp):
         # A nonzero MTP budget dispatches MTP between these two launches.
         if need:
             tokens[1] = 121
-        data("packet", tokens)
+            data("mtp", tokens)
         data("geo", fill(3))
         data("sampling", fill(3))
         data("flag", fill(1))
-        call("dflash_draft_metadata", "meta", "packet", "geo", "sampling", "flag")
+        call("draft_begin_epoch", "state", "prior")
+        call("dflash_draft_metadata", "meta", "mtp" if need else "tok", "geo", "sampling", "flag")
+        call("draft_limit_history", "prior", "meta", "geo", "flag")
         check("flag", ints(enabled))
         end()
 
@@ -444,19 +488,20 @@ def gpu_checks(text, tmp):
         end()
 
     # A request that has shared a packet retains the stock route when the
-    # other row drains. A new seed or a fresh first token releases the latch.
-    for i, (seed, restart, wanted) in enumerate(((4279, False, 5), (4280, False, 0), (4279, True, 0))):
+    # other row drains. Same-seed restore and fresh prompts both release it.
+    for i, (seed, start, wanted) in enumerate(((4279, None, 5), (4280, None, 0), (4279, 0, 0), (4279, 6, 0))):
         case(f"mixed_to_solo_{i}")
         data("multi", metadata(3, size=4, spans=2, owner=2))
         data("tokens", np.arange(32, dtype="<i4") + 4)
         data("carry", np.zeros((4, 332032 // 4), "<i4"))
         call("hist_append_multi", "multi", "tokens", "carry")
-        if restart:
-            data("fresh", metadata(0, size=7, owner=3))
+        if start is not None:
+            data("fresh", metadata(start, size=7 - start, owner=3, credit=0, fresh=start > 0))
             call("hist_append_multi", "fresh", "tokens", "carry")
         data("single", metadata(7, owner=3, seed=seed))
+        data("state", ints(1, 7, 3, seed))
         data("need", fill(1))
-        call("ngram_propose_1", "single", "tokens", "carry", "need")
+        call("ngram_propose_1", "single", "tokens", "carry", "need", "state")
         check("need", ints(wanted))
         end()
 

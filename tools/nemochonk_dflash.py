@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 from string import Template
 import struct
@@ -287,6 +288,11 @@ def apply_sources(package):
     patch = directory / "integration.patch"
     if not patch.is_file():
         raise ValueError("This Textiles ref does not include the NemoChonk DFlash2 variant")
+    # Even --no-index can silently skip package-relative paths inside a checkout.
+    env = os.environ.copy()
+    env.pop("GIT_DIR", None)
+    env.pop("GIT_WORK_TREE", None)
+    env["GIT_CEILING_DIRECTORIES"] = str(package.resolve().parent)
     subprocess.run(
         [
             "git",
@@ -295,11 +301,13 @@ def apply_sources(package):
             "apply",
             "--no-index",
             "--whitespace=error-all",
+            "--include=program/control.loom",
             "--include=program/llm.loom",
             "--include=program/storage.loom",
             patch.resolve(),
         ],
         cwd=package,
+        env=env,
         check=True,
     )
     program = package / "program/llm.loom"
