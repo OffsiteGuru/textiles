@@ -89,7 +89,6 @@ def check_package(tmp):
 
     assert set(new) - set(old) == launches(text) - launches(base)
     assert {name for name in old if new.get(name) != old[name]} == {
-        "v8_moe_w1",
         "hist_append_multi",
         "ngram_propose_1",
     }
@@ -203,10 +202,10 @@ def kernel(text, name):
     return body.replace("index.constant 134922496 : offset", "index.constant 0 : offset")
 
 
-def metadata(start, size=8, spans=1, owner=0, seed=4279, credit=8, fresh=False):
+def metadata(start, size=8, spans=1, owner=0, seed=4279, credit=8, fresh=False, selected=True):
     meta = np.zeros(76, "<i4")
     meta[:4] = [spans, 2, 0, spans * size]
-    flags = (4 | (credit << 8) if credit else 0) | (64 if fresh else 0)
+    flags = (1 if selected else 0) | (4 | (credit << 8) if credit else 0) | (64 if fresh else 0)
     for i in range(spans):
         at = 4 + 9 * i
         meta[at : at + 9] = [size, start, 0, owner + i, i * size, 0, flags, 0, seed]
@@ -333,12 +332,16 @@ def gpu_checks(text, tmp):
         check("flag", ints(int(length > 0)))
         end()
 
-    # A one-token tail retains the 4096-token prefill's suffix only within the
-    # same request. Restoring at the exact same row, seed and position is new.
-    for fresh, retained in ((False, 2048), (True, 1)):
-        case(f"prefill_tail_{retained}")
-        data("first", metadata(0, 4096, credit=0, fresh=True))
-        data("tail", metadata(4096, 1, credit=0, fresh=fresh))
+    # A one-token tail retains the 4096-token prefill's suffix when the 4096 chunk
+    # is selected, and cleanly drops non-final chunks (selected=False) with zero stale state.
+    for fresh, sel_first, retained, tag in (
+        (False, True, 2048, "2048"),
+        (True, True, 1, "1"),
+        (False, False, 1, "nonfinal"),
+    ):
+        case(f"prefill_tail_{tag}")
+        data("first", metadata(0, 4096, credit=0, fresh=True, selected=sel_first))
+        data("tail", metadata(4096, 1, credit=0, fresh=fresh, selected=True))
         data("state", fill(4, 0))
         data("prior", fill(4))
         data("omega", np.ones(64, "<f4"))
@@ -348,6 +351,8 @@ def gpu_checks(text, tmp):
             call("draft_begin_epoch", "state", "prior")
             call(f"dflash_prompt_map_{rows}", name, "omega", name + "_pos", name + "_phase")
             call(f"draft_publish_{rows}", "state", "prior", name, name + "_pos")
+        if not sel_first:
+            check("first_pos", fill(2048))
         check("state", ints(retained, 4097, 0, 4279))
         end()
 
@@ -372,6 +377,7 @@ def gpu_checks(text, tmp):
         data("freq", np.ones(64, "<f4"))
         data("pos", fill(8, -7))
         data("phase", np.zeros(8 * 128, "<f4"))
+        data("active", fill(1, -7))
         data("state", ints(length, prev_end, row, seed))
         data("prior", fill(4))
         data("geo", ints(2048, 2048, 0))
@@ -380,11 +386,12 @@ def gpu_checks(text, tmp):
         call("draft_limit_history", "prior", "meta", "geo", "flag")
         check("geo", ints(valid, 4096 - valid, 0))
         check("flag", ints(route if valid else 0))
-        call("dflash_commit_map", "meta", "pack", "committed", "freq", "pos", "phase")
+        call("dflash_commit_map", "meta", "pack", "committed", "freq", "pos", "phase", "active")
         written = fill(8)
         if spans == 1:
             written[:3] = [4096, 4097, 4098]
         check("pos", written)
+        check("active", ints(1 if spans == 1 else 0))
         call("draft_publish_8", "state", "prior", "meta", "pos")
         new_length = min(2048, valid + 3) if spans == 1 else 0
         check("state", ints(new_length, 4099 if spans == 1 else 4096, 0, 4279))

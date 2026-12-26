@@ -142,33 +142,36 @@ kernel.def export("draft_publish_2048") @draft_publish_2048() {
   %state = buffer.view %residual[%at] : buffer -> view<4xi32>
   %saved = buffer.view %prior[%origin] : buffer -> view<4xi32>
   %zero = scalar.constant 0 : i32
-  %at_records = index.constant 16 : offset
-  %records = buffer.view %meta[%at_records] : buffer -> view<8x9xi32>
-  %owner = view.load %records[0, 3] : view<8x9xi32> -> i32
-  %seed = view.load %records[0, 8] : view<8x9xi32> -> i32
-  %start = view.load %records[0, 1] : view<8x9xi32> -> i32
-  %length = func.call @draft_history_length(%saved, %meta) : (view<4xi32>, buffer) -> (i32)
-  // Publish only positions actually written by the immediately preceding scatter.
-  %positions_view = buffer.view %positions[%origin] : buffer -> view<2048xi32>
-  %lo = index.constant 0 : index
-  %hi = index.constant 2048 : index
-  %step = index.constant 1 : index
   %one32 = scalar.constant 1 : i32
   %cap = scalar.constant 2048 : i32
-  %n, %end = scf.for %i = [%lo to %hi step %step](%count = %length : i32, %last = %start : i32) -> (i32, i32) {
-    %pos = view.load %positions_view[%i] : view<2048xi32> -> i32
-    %valid = scalar.cmpi sge, %pos, %zero : i32
-    %adjacent = scalar.cmpi eq, %pos, %last : i32
-    %sum = scalar.addi %count, %one32 : i32
-    %kept = scf.select %adjacent, %sum, %one32 : i32
-    %bounded = scalar.minui %kept, %cap : i32
-    %after = scalar.addi %pos, %one32 : i32
-    %nn = scf.select %valid, %bounded, %count : i32
-    %ne = scf.select %valid, %after, %last : i32
-    scf.yield %nn, %ne : i32, i32
-  }
-  %advanced = scalar.cmpi sgt, %end, %start : i32
-  %published = scf.select %advanced, %n, %zero : i32
+  %mh = buffer.view %meta[%origin] : buffer -> view<4xi32>
+  %at_records = index.constant 16 : offset
+  %records = buffer.view %meta[%at_records] : buffer -> view<8x9xi32>
+  %spans = view.load %mh[0] : view<4xi32> -> i32
+  %count = view.load %records[0, 0] : view<8x9xi32> -> i32
+  %start = view.load %records[0, 1] : view<8x9xi32> -> i32
+  %owner = view.load %records[0, 3] : view<8x9xi32> -> i32
+  %seed = view.load %records[0, 8] : view<8x9xi32> -> i32
+  %length = func.call @draft_history_length(%saved, %meta) : (view<4xi32>, buffer) -> (i32)
+  // dflash_prompt_map_2048 writes a contiguous suffix of min(count, 2048) positions
+  // starting at positions[0] = start + (count - retained) when active, else -1.
+  %positions_view = buffer.view %positions[%origin] : buffer -> view<2048xi32>
+  %p0 = view.load %positions_view[0] : view<2048xi32> -> i32
+  %solo = scalar.cmpi eq, %spans, %one32 : i32
+  %has_tokens = scalar.cmpi sgt, %count, %zero : i32
+  %p0_valid = scalar.cmpi sge, %p0, %zero : i32
+  %active = scalar.andi %solo, %has_tokens : i1
+  %ok = scalar.andi %active, %p0_valid : i1
+  %retained = scalar.minui %count, %cap : i32
+  %skip = scalar.subi %count, %retained : i32
+  %first_pos = scalar.addi %start, %skip : i32
+  %adjacent = scalar.cmpi eq, %p0, %start : i32
+  %base = scf.select %adjacent, %length, %zero : i32
+  %sum = scalar.addi %base, %retained : i32
+  %bounded = scalar.minui %sum, %cap : i32
+  %next_end = scalar.addi %first_pos, %retained : i32
+  %published = scf.select %ok, %bounded, %zero : i32
+  %end = scf.select %ok, %next_end, %start : i32
   view.store %published, %state[0] : i32, view<4xi32>
   view.store %end, %state[1] : i32, view<4xi32>
   view.store %owner, %state[2] : i32, view<4xi32>
