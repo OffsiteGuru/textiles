@@ -98033,6 +98033,7 @@ kernel.def export("mtp_next_1") @mtp_next_1() {
   %z32 = scalar.constant 0 : i32
   %one32 = scalar.constant 1 : i32
   %c4_32 = scalar.constant 4 : i32
+  %c16_32 = scalar.constant 16 : i32
   // @kv_draft_row shifts dpos -> dpos + 1 in [1, 1048575], so require dpos < 1048575.
   %cap1m_m1 = scalar.constant 1048575 : i32
   %neg1 = scalar.constant -1 : i32
@@ -98060,7 +98061,7 @@ kernel.def export("mtp_next_1") @mtp_next_1() {
     %dp0_chk = scalar.subi %pm_chk, %one32 : i32
     %dp_chk = scalar.addi %dp0_chk, %step32 : i32
     %pos_ok = scalar.cmpi ult, %dp_chk, %cap1m_m1 : i32
-    %row_ok = scalar.cmpi ult, %row32_chk, %c4_32 : i32
+    %row_ok = scalar.cmpi ult, %row32_chk, %c16_32 : i32
     %ok0 = scalar.andi %sp, %l_ok : i1
     %ok1 = scalar.andi %ok0, %want : i1
     %ok2 = scalar.andi %ok1, %pos_ok : i1

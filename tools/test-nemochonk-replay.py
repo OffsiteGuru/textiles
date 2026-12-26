@@ -27,9 +27,14 @@ def launch(code, name, *args, groups=None):
 
 def next_draft(code):
     """The KV slot for drafter position p is p+1. Poison every other page."""
-    origins = np.zeros(160 + 65536, "u1")
-    origins[:160].view("<i8").reshape(4, 5)[3, 4] = 160
-    pages = origins[160:].view("<i4")
+    # Give all 16 KV owners their own 64 KiB page table (header = 16 * 5 * 8 = 640 B).
+    hdr_bytes = 16 * 5 * 8
+    pt_bytes = 65536
+    origins = np.zeros(hdr_bytes + 16 * pt_bytes, "u1")
+    origin_rows = origins[:hdr_bytes].view("<i8").reshape(16, 5)
+    for owner in range(16):
+        origin_rows[owner, 4] = hdr_bytes + owner * pt_bytes
+    all_pages = origins[hdr_bytes:].view("<i4").reshape(16, 16384)
     tokens = np.full(16, -1, "<i4")
     meta = np.zeros(40, "<i4")
     meta[:4] = 1, 2, 0, len(tokens)
@@ -45,9 +50,9 @@ def next_draft(code):
                 (64, 3, 1, step, 7, False), (64, 3, 1, 5, 2, False), (64, 3, 1, 5, -1, False),
                 (1048575, 3, 1, 5, 7, True), (1048576, 3, 1, 5, 7, False)):
             meta[4:11] = 6, slot - step, 0, 3, 7, 0, 5
-            pages.fill(-1)
+            all_pages.fill(-1)
             if slot < 1048576:
-                pages[slot // 64] = page
+                all_pages[3, slot // 64] = page
             tokens.fill(-1)
             tokens[7 + step] = token
             go.fill(-1)
@@ -57,6 +62,27 @@ def next_draft(code):
             for tile in (slice(128), slice(-128, None)):
                 np.testing.assert_array_equal(e[tile], 2 if active else 0)
                 np.testing.assert_array_equal(h[tile], hidden[tile] if active else 0)
+
+    # Boundary check across all 16 KV owners (0..15), invalid owners (-1, 16),
+    # and the speculation flag bitmask (4 must remain distinct from owner bound 16).
+    for owner, flags, active in (
+            (0, 5, True), (3, 5, True), (4, 5, True), (7, 5, True),
+            (8, 5, True), (15, 5, True), (-1, 5, False), (16, 5, False),
+            (4, 1, False), (15, 16, False)):
+        slot, step, page = 63, 1, 0
+        meta[4:11] = 6, slot - step, 0, owner, 7, 0, flags
+        all_pages.fill(-1)
+        if 0 <= owner < 16:
+            all_pages[owner, slot // 64] = page
+        tokens.fill(-1)
+        tokens[7 + step] = 7
+        go.fill(-1)
+        launch(code, "mtp_next_1", step, origins, meta, np.array([5], "<i4"), tokens, embedding,
+               hidden, pos, row, e, h, go, np.array([1], "<i4"), groups=[(0, 0, 0), (23, 0, 0)])
+        assert (go[0], pos[0], row[0]) == ((1, slot - 1, owner) if active else (0, -1, -1)), (owner, flags)
+        for tile in (slice(128), slice(-128, None)):
+            np.testing.assert_array_equal(e[tile], 2 if active else 0)
+            np.testing.assert_array_equal(h[tile], hidden[tile] if active else 0)
 
 
 def replay(code):
