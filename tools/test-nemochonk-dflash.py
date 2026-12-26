@@ -59,7 +59,7 @@ def check_package(tmp):
     assert text.count("kernel.launch @draft_limit_history(") == 1
     assert text.count("kernel.launch @draft_publish_8(") == 4
     assert text.count("kernel.launch @draft_publish_2048(") == 1
-    end = 51036416 + 4 * 5 * 2048 * 4 * 128 * 2
+    end = 51036416 + 8 * 5 * 2048 * 4 * 128 * 2
     assert text.count(f"index.constant {end} : offset") == 5
     assert f"scalar.constant {end + 16} : i64" in (package / "program/storage.loom").read_text()
 
@@ -199,12 +199,12 @@ def kernel(text, name):
             "workgroups(%route_x,", f"workgroups({groups},"
         )
         body = header + "} launch(" + code
-    # The four-word descriptor can be tested without allocating 93 MB per case.
-    return body.replace("index.constant 92979456 : offset", "index.constant 0 : offset")
+    # The four-word descriptor can be tested without allocating 135 MB per case.
+    return body.replace("index.constant 134922496 : offset", "index.constant 0 : offset")
 
 
 def metadata(start, size=8, spans=1, owner=0, seed=4279, credit=8, fresh=False):
-    meta = np.zeros(40, "<i4")
+    meta = np.zeros(76, "<i4")
     meta[:4] = [spans, 2, 0, spans * size]
     flags = (4 | (credit << 8) if credit else 0) | (64 if fresh else 0)
     for i in range(spans):
@@ -420,18 +420,18 @@ def gpu_checks(text, tmp):
         )
     ):
         case(f"proposer_{i}_{prior}")
-        data("meta", metadata(len(history), size, owner=3, credit=credit, fresh=prior == "rebind"))
-        carry = np.zeros((4, 332032 // 4), "<i4")
-        carry[3, 331776 // 4 : 331776 // 4 + 4] = [len(history) - 2, score, 4279, 46170001]
+        data("meta", metadata(len(history), size, owner=7, credit=credit, fresh=prior == "rebind"))
+        carry = np.zeros((8, 332032 // 4), "<i4")
+        carry[7, 331776 // 4 : 331776 // 4 + 4] = [len(history) - 2, score, 4279, 46170001]
         if matched:
-            carry[3, 69632 // 4 : 69632 // 4 + len(history)] = history
+            carry[7, 69632 // 4 : 69632 // 4 + len(history)] = history
         data("carry", carry)
         tokens = fill(128)
         tokens[0] = 6
         data("tok", tokens)
         data("need", fill(1))
         prev_end = len(history) - 1 if prior == "gap" else len(history)
-        data("state", ints(prev_end, prev_end, 3, 4279))
+        data("state", ints(prev_end, prev_end, 7, 4279))
         data("prior", fill(4))
         if prior == "seam":
             call("draft_reset_epoch", "state", "prior")
@@ -491,15 +491,15 @@ def gpu_checks(text, tmp):
     # other row drains. Same-seed restore and fresh prompts both release it.
     for i, (seed, start, wanted) in enumerate(((4279, None, 5), (4280, None, 0), (4279, 0, 0), (4279, 6, 0))):
         case(f"mixed_to_solo_{i}")
-        data("multi", metadata(3, size=4, spans=2, owner=2))
+        data("multi", metadata(3, size=4, spans=2, owner=6))
         data("tokens", np.arange(32, dtype="<i4") + 4)
-        data("carry", np.zeros((4, 332032 // 4), "<i4"))
+        data("carry", np.zeros((8, 332032 // 4), "<i4"))
         call("hist_append_multi", "multi", "tokens", "carry")
         if start is not None:
-            data("fresh", metadata(start, size=7 - start, owner=3, credit=0, fresh=start > 0))
+            data("fresh", metadata(start, size=7 - start, owner=7, credit=0, fresh=start > 0))
             call("hist_append_multi", "fresh", "tokens", "carry")
-        data("single", metadata(7, owner=3, seed=seed))
-        data("state", ints(1, 7, 3, seed))
+        data("single", metadata(7, owner=7, seed=seed))
+        data("state", ints(1, 7, 7, seed))
         data("need", fill(1))
         call("ngram_propose_1", "single", "tokens", "carry", "need", "state")
         check("need", ints(wanted))

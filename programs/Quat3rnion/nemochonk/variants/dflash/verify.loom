@@ -90,7 +90,7 @@
   kernel.launch @sample_cutoff[%dg_route](%dg_head_scores, %dg_head_threshold, %dg_head_counts) : [buffer](buffer, buffer, buffer)
   kernel.launch @compact_projection[%dg_route](%dg_head_weights, %dg_head_scale, %dg_head_query, %dg_head_threshold, %dg_head_counts, %dg_head_ids, %dg_head_values) : [buffer](view<33554432xi8>, view<2097152xi8>, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @certified_rank[%dg_route](%dg_head_counts, %dg_head_ids, %dg_head_values, %dg_head_out, %dg_head_status) : [buffer](buffer, buffer, buffer, buffer, buffer)
-  kernel.launch @draft_rerank_7x256[%dg_route](%dg_hidden, %w1111, %dg_head_out, %dg_head_reranked) : [buffer](buffer, view<554708992xi8>, buffer, buffer)
+  kernel.launch @draft_rerank_7x256[%dg_route](%dg_hidden, %w1111, %dg_head_out, %dg_head_reranked) : [buffer](buffer, view<521162752xi8>, buffer, buffer)
   kernel.launch @graph_select_project[%dg_route](%dg_hidden, %dg_sel_weights, %dg_sel_q) : [buffer](buffer, view<3145728xi8>, buffer)
   kernel.launch @graph_top32[%dg_route](%dg_head_out, %dg_head_reranked, %dg_sel_ids, %dg_sel_scores) : [buffer](buffer, buffer, buffer, buffer)
   kernel.launch @graph_codebook_sample[%dg_route](%dg_sel_ids, %dg_sel_scores, %dg_sel_q, %dg_sel_pred, %dg_sel_succ, %dg_sel_meta, %dg_sel_out, %dg_confidence) : [buffer](buffer, buffer, buffer, view<134217728xi8>, view<134217728xi8>, buffer, buffer, buffer)

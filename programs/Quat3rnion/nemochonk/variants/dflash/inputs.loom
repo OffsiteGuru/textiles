@@ -19,7 +19,7 @@ kernel.def export("dflash_read_live_ring") @dflash_read_live_ring(%active: buffe
 } launch(%residual: buffer, %geometry: buffer, %layer: index, %keys: buffer, %values: buffer) {
   %o = index.constant 0 : offset
   %ring_at = index.constant 51036416 : offset
-  %ring = buffer.view %residual[%ring_at] : buffer -> view<4x5x2048x4x128xbf16>
+  %ring = buffer.view %residual[%ring_at] : buffer -> view<8x5x2048x4x128xbf16>
   %meta = buffer.view %geometry[%o] : buffer -> view<3xi32>
   %k = buffer.view %keys[%o] : buffer -> view<2056x2x128xf32>
   %v = buffer.view %values[%o] : buffer -> view<2056x2x128xf32>
@@ -30,7 +30,7 @@ kernel.def export("dflash_read_live_ring") @dflash_read_live_ring(%active: buffe
   scf.if %active {
     %beg = view.load %meta[1] : view<3xi32> -> i32
     %request = view.load %meta[2] : view<3xi32> -> i32
-    %req_bound = scalar.assume %request [range(%request, 0, 3)] : i32
+    %req_bound = scalar.assume %request [range(%request, 0, 7)] : i32
     %slot = index.cast %req_bound : i32 to index
     %mask = scalar.constant 2047 : i32
     %absolute = scalar.addi %beg, %r : i32
@@ -46,7 +46,7 @@ kernel.def export("dflash_read_live_ring") @dflash_read_live_ring(%active: buffe
     %stream = index.div %flat, %c128 : index
     %dim = index.rem %flat, %c128 : index
     %layer_bound = index.assume %layer [range(%layer, 0, 4)] : index
-    %word = view.load %ring[%slot, %layer_bound, %loc, %stream, %dim] : view<4x5x2048x4x128xbf16> -> bf16
+    %word = view.load %ring[%slot, %layer_bound, %loc, %stream, %dim] : view<8x5x2048x4x128xbf16> -> bf16
     %f = scalar.extf %word : bf16 to f32
     %is_key = index.cmp ult, %stream, %two : index
     scf.if %is_key {
@@ -66,11 +66,11 @@ kernel.def export("dflash_draft_metadata") @dflash_draft_metadata() {
   %g = buffer.view %geometry[%o] : buffer -> view<3xi32>
   %s = buffer.view %sampler[%o] : buffer -> view<3xi32>
   %record_at = index.constant 16 : offset
-  %records = buffer.view %request[%record_at] : buffer -> view<4x9xi32>
-  %request_slot = view.load %records[0, 3] : view<4x9xi32> -> i32
-  %start = view.load %records[0, 1] : view<4x9xi32> -> i32
-  %cursor = view.load %records[0, 4] : view<4x9xi32> -> i32
-  %seed = view.load %records[0, 8] : view<4x9xi32> -> i32
+  %records = buffer.view %request[%record_at] : buffer -> view<8x9xi32>
+  %request_slot = view.load %records[0, 3] : view<8x9xi32> -> i32
+  %start = view.load %records[0, 1] : view<8x9xi32> -> i32
+  %cursor = view.load %records[0, 4] : view<8x9xi32> -> i32
+  %seed = view.load %records[0, 8] : view<8x9xi32> -> i32
   %safe = scalar.assume %cursor [range(%cursor, 0, 4095)] : i32
   %idx = index.cast %safe : i32 to index
   %at = func.call @packet_offset(%request, %idx) : (buffer, index) -> (offset)
@@ -87,8 +87,8 @@ kernel.def export("dflash_draft_metadata") @dflash_draft_metadata() {
   view.store %id, %s[2] : i32, view<3xi32>
   %header = buffer.view %request[%o] : buffer -> view<4xi32>
   %single = view.load %header[0] : view<4xi32> -> i32
-  %slots = view.load %records[0, 0] : view<4x9xi32> -> i32
-  %flags = view.load %records[0, 6] : view<4x9xi32> -> i32
+  %slots = view.load %records[0, 0] : view<8x9xi32> -> i32
+  %flags = view.load %records[0, 6] : view<8x9xi32> -> i32
   %zero = scalar.constant 0 : i32
   %one = scalar.constant 1 : i32
   %spec_bit = scalar.constant 4 : i32

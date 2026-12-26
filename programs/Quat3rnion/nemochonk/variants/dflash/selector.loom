@@ -279,7 +279,7 @@ kernel.def export("dflash_offer_drafts") @dflash_offer_drafts(%active: buffer) {
   %o = index.constant 0 : offset
   %r = index.constant 16 : offset
   %header = buffer.view %metadata[%o] : buffer -> view<4xi32>
-  %record = buffer.view %metadata[%r] : buffer -> view<4x9xi32>
+  %record = buffer.view %metadata[%r] : buffer -> view<8x9xi32>
   %proposals = buffer.view %proposal[%o] : buffer -> view<7xi32>
   %certified = buffer.view %status[%o] : buffer -> view<7xi32>
   %probability = buffer.view %confidence[%o] : buffer -> view<7xf32>
@@ -291,14 +291,14 @@ kernel.def export("dflash_offer_drafts") @dflash_offer_drafts(%active: buffer) {
   %vocab = scalar.constant 262144 : i32
   %spec_bit = scalar.constant 4 : i32
   %spans = view.load %header[0] : view<4xi32> -> i32
-  %flags = view.load %record[0, 6] : view<4x9xi32> -> i32
+  %flags = view.load %record[0, 6] : view<8x9xi32> -> i32
   %spec = scalar.andi %flags, %spec_bit : i32
   %is_spec = scalar.cmpi ne, %spec, %zero : i32
   %solo = scalar.cmpi eq, %spans, %one : i32
   %valid_geometry = scalar.andi %solo, %is_spec : i1
   %ordinal = index.add %j, %i1 : index
   %slot32 = index.cast %ordinal : index to i32
-  %size = view.load %record[0, 0] : view<4x9xi32> -> i32
+  %size = view.load %record[0, 0] : view<8x9xi32> -> i32
   %within = scalar.cmpi ult, %slot32, %size : i32
   %in_packet = scalar.andi %valid_geometry, %within : i1
   scf.if %in_packet {
@@ -358,7 +358,7 @@ kernel.def export("dflash_offer_drafts") @dflash_offer_drafts(%active: buffer) {
       scf.yield %width, %best, %joint, %total, %current : i32, f32, f32, f32, i32
     }
     %safe = scalar.cmpi ule, %slot32, %best_width : i32
-    %cursor = view.load %record[0, 4] : view<4x9xi32> -> i32
+    %cursor = view.load %record[0, 4] : view<8x9xi32> -> i32
     %dest = scalar.addi %cursor, %slot32 : i32
     %bound = scalar.assume %dest [range(%dest, 0, 4095)] : i32
     %di = index.cast %bound : i32 to index

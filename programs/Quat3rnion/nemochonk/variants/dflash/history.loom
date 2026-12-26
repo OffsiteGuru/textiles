@@ -1,16 +1,16 @@
 // One descriptor for the immediately preceding single-span dispatch.
 // Fields are valid length, exclusive end, physical row and seed. The K/V
-// rows live at 51036416. The descriptor follows the 4 x 10 MiB ring.
+// rows live at 51036416. The descriptor follows the 8 x 10 MiB ring.
 // Proposal reads the live record. Verify and prefill read its snapshot.
 // A request boundary invalidates an otherwise identical row, seed and position.
 func.def inline @draft_history_length(%saved: view<4xi32>, %meta: buffer) -> (i32) {
   %zero = scalar.constant 0 : i32
   %at_records = index.constant 16 : offset
-  %records = buffer.view %meta[%at_records] : buffer -> view<4x9xi32>
-  %owner = view.load %records[0, 3] : view<4x9xi32> -> i32
-  %seed = view.load %records[0, 8] : view<4x9xi32> -> i32
-  %start = view.load %records[0, 1] : view<4x9xi32> -> i32
-  %flags = view.load %records[0, 6] : view<4x9xi32> -> i32
+  %records = buffer.view %meta[%at_records] : buffer -> view<8x9xi32>
+  %owner = view.load %records[0, 3] : view<8x9xi32> -> i32
+  %seed = view.load %records[0, 8] : view<8x9xi32> -> i32
+  %start = view.load %records[0, 1] : view<8x9xi32> -> i32
+  %flags = view.load %records[0, 6] : view<8x9xi32> -> i32
   %reset_bit = scalar.constant 64 : i32
   %reset = scalar.andi %flags, %reset_bit : i32
   %same_request = scalar.cmpi eq, %reset, %zero : i32
@@ -33,7 +33,7 @@ kernel.def export("draft_reset_epoch") @draft_reset_epoch() {
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
 } launch(%residual: buffer, %prior: buffer) {
   %origin = index.constant 0 : offset
-  %at = index.constant 92979456 : offset
+  %at = index.constant 134922496 : offset
   %state = buffer.view %residual[%at] : buffer -> view<4xi32>
   %saved = buffer.view %prior[%origin] : buffer -> view<4xi32>
   %zero = scalar.constant 0 : i32
@@ -51,7 +51,7 @@ kernel.def export("draft_begin_epoch") @draft_begin_epoch() {
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
 } launch(%residual: buffer, %prior: buffer) {
   %origin = index.constant 0 : offset
-  %at = index.constant 92979456 : offset
+  %at = index.constant 134922496 : offset
   %state = buffer.view %residual[%at] : buffer -> view<4xi32>
   %saved = buffer.view %prior[%origin] : buffer -> view<4xi32>
   %zero = scalar.constant 0 : i32
@@ -75,8 +75,8 @@ kernel.def export("draft_limit_history") @draft_limit_history() {
   %saved = buffer.view %prior[%origin] : buffer -> view<4xi32>
   %zero = scalar.constant 0 : i32
   %at_records = index.constant 16 : offset
-  %records = buffer.view %meta[%at_records] : buffer -> view<4x9xi32>
-  %start = view.load %records[0, 1] : view<4x9xi32> -> i32
+  %records = buffer.view %meta[%at_records] : buffer -> view<8x9xi32>
+  %start = view.load %records[0, 1] : view<8x9xi32> -> i32
   %length = func.call @draft_history_length(%saved, %meta) : (view<4xi32>, buffer) -> (i32)
   %g = buffer.view %geometry[%origin] : buffer -> view<3xi32>
   %flag = buffer.view %route[%origin] : buffer -> view<1xi32>
@@ -95,15 +95,15 @@ kernel.def export("draft_publish_8") @draft_publish_8() {
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
 } launch(%residual: buffer, %prior: buffer, %meta: buffer, %positions: buffer) {
   %origin = index.constant 0 : offset
-  %at = index.constant 92979456 : offset
+  %at = index.constant 134922496 : offset
   %state = buffer.view %residual[%at] : buffer -> view<4xi32>
   %saved = buffer.view %prior[%origin] : buffer -> view<4xi32>
   %zero = scalar.constant 0 : i32
   %at_records = index.constant 16 : offset
-  %records = buffer.view %meta[%at_records] : buffer -> view<4x9xi32>
-  %owner = view.load %records[0, 3] : view<4x9xi32> -> i32
-  %seed = view.load %records[0, 8] : view<4x9xi32> -> i32
-  %start = view.load %records[0, 1] : view<4x9xi32> -> i32
+  %records = buffer.view %meta[%at_records] : buffer -> view<8x9xi32>
+  %owner = view.load %records[0, 3] : view<8x9xi32> -> i32
+  %seed = view.load %records[0, 8] : view<8x9xi32> -> i32
+  %start = view.load %records[0, 1] : view<8x9xi32> -> i32
   %length = func.call @draft_history_length(%saved, %meta) : (view<4xi32>, buffer) -> (i32)
   // Publish only positions actually written by the immediately preceding scatter.
   %positions_view = buffer.view %positions[%origin] : buffer -> view<8xi32>
@@ -138,15 +138,15 @@ kernel.def export("draft_publish_2048") @draft_publish_2048() {
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
 } launch(%residual: buffer, %prior: buffer, %meta: buffer, %positions: buffer) {
   %origin = index.constant 0 : offset
-  %at = index.constant 92979456 : offset
+  %at = index.constant 134922496 : offset
   %state = buffer.view %residual[%at] : buffer -> view<4xi32>
   %saved = buffer.view %prior[%origin] : buffer -> view<4xi32>
   %zero = scalar.constant 0 : i32
   %at_records = index.constant 16 : offset
-  %records = buffer.view %meta[%at_records] : buffer -> view<4x9xi32>
-  %owner = view.load %records[0, 3] : view<4x9xi32> -> i32
-  %seed = view.load %records[0, 8] : view<4x9xi32> -> i32
-  %start = view.load %records[0, 1] : view<4x9xi32> -> i32
+  %records = buffer.view %meta[%at_records] : buffer -> view<8x9xi32>
+  %owner = view.load %records[0, 3] : view<8x9xi32> -> i32
+  %seed = view.load %records[0, 8] : view<8x9xi32> -> i32
+  %start = view.load %records[0, 1] : view<8x9xi32> -> i32
   %length = func.call @draft_history_length(%saved, %meta) : (view<4xi32>, buffer) -> (i32)
   // Publish only positions actually written by the immediately preceding scatter.
   %positions_view = buffer.view %positions[%origin] : buffer -> view<2048xi32>

@@ -31,7 +31,7 @@ for effort in ("low", "high", "max"):
     assert chat["reasoning_instructions"][effort] == f"[MODEL_SETTINGS]{settings}[/MODEL_SETTINGS]"
 
 card = json.loads((package / "model.json").read_text())
-assert card["presets"]["chat"]["execution"]["max_sessions"] == 4
+assert card["presets"]["chat"]["execution"]["max_sessions"] == 8
 assert card["services"]["chat"]["components"]["image"]["version"] == 1
 assert config["vision"]["family"] == "pixtral"
 for marker, token_id in config["vision"]["markers"].items():
