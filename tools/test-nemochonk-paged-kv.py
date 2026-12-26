@@ -442,10 +442,50 @@ def _upper_slot_check(paged, name):
         groups = [(x, t, 0) for t in range(1, 8) for x in (0, 1, 255, 511)]
     else:
         groups = None
+    pool_before = pool.copy()
     run(paged, name, arguments, 40, groups=groups)
     changed = sum(not np.array_equal(arguments[p].raw, orig[p]) for p in orig)
     writes = bool(re.search("append|knorm", name))
     assert writes or changed, f"{name} (upper rows 4..7): produced no output"
+    if writes:
+        assert not np.array_equal(pool, pool_before), f"{name} (upper rows 4..7): cache unchanged"
+        # Reference check: remap upper rows 4..7 onto lower rows 1..3 (already flat-verified in check())
+        # using the exact same physical page mappings, and verify the written cache matches bit-for-bit.
+        pool_ref = pool_before.copy()
+        for remap in ({1: 1, 2: 2, 3: 3}, {5: 1, 6: 2, 7: 3}, {4: 1}):
+            active = {src_r: dst_r for src_r, dst_r in remap.items() if src_r in ends}
+            if not active:
+                continue
+            table_ref = np.zeros_like(table)
+            origins_ref = table_ref[:table_hdr].view("<i8").reshape(n_rows, 5)
+            maps_ref = table_ref[table_hdr:].view("<i4").reshape(n_rows, -1)
+            origins_ref[:, 4] = table_hdr + np.arange(n_rows) * CONTEXT // PAGE * 4
+            maps_ref[:] = pages[-1]
+            pos_ref = np.full_like(pos, -1)
+            row_ref = np.full_like(row, -1)
+            for src_r, dst_r in active.items():
+                maps_ref[dst_r] = maps[src_r]
+                mask_r = row == src_r
+                pos_ref[mask_r] = pos[mask_r]
+                row_ref[mask_r] = dst_r
+            ref_args = {}
+            for parameter, kind in paged[name][0]:
+                if kind == "offset":
+                    ref_args[parameter] = arguments[parameter]
+                elif parameter in cache:
+                    ref_args[parameter] = Buffer(pool_ref, readable, writable)
+                elif parameter == "%row_origins":
+                    ref_args[parameter] = Buffer(table_ref)
+                else:
+                    short = parameter.strip("%")
+                    if short in ("positions", "pos", "buf_pos"):
+                        ref_args[parameter] = Buffer(pos_ref.reshape(-1).view("u1").copy())
+                    elif short == "row_of_tok":
+                        ref_args[parameter] = Buffer(row_ref.reshape(-1).view("u1").copy())
+                    else:
+                        ref_args[parameter] = Buffer(orig[parameter].copy())
+            run(paged, name, ref_args, 40, groups=groups)
+        assert np.array_equal(pool, pool_ref), f"{name} (upper rows 4..7): written cache differs from reference"
 
 
 def check(name):
@@ -675,8 +715,9 @@ def check(name):
     assert np.array_equal(want, pool), f"{name}: the cache differs"
     writes = bool(re.search("append|knorm", name))
     assert writes or outputs, f"{name}: the fixture produced nothing"
-    # Exercise upper resident slots (rows 4..7) on all 8-slot & prefill score kernels!
-    if u16_wide or is_16c or is_8carry or name == "dsa8_score":
+    # Exercise upper resident slots (rows 4..7) on all 8-slot, prefill score, and prefill writer kernels!
+    prefill_writer = name in ("dsa2048_append_m", "dsa2048_proj_knorm_m", "dsa4096_carry_append", "dsa4096_carry_proj_knorm")
+    if u16_wide or is_16c or is_8carry or name == "dsa8_score" or prefill_writer:
         _upper_slot_check(paged, name)
     return name, groups
 

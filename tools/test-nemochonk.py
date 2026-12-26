@@ -67,13 +67,13 @@ for variant, origin in variants.items():
 
 cmd = launch(NEMO, Path("/models/nemochonk"))
 assert "HALOGEN_LOOM_MODE=native" in cmd
-assert "HALOGEN_KV_SLOTS=4" in cmd and cmd[-1].endswith(HALOGEN_02311_DIGEST)
+assert "HALOGEN_KV_SLOTS=4" in cmd and cmd[-1].endswith(HALOGEN_0242_DIGEST)
 assert not any(arg.startswith(("HALOGEN_TOKENIZER=", "HALOGEN_TEMPLATE_UNCHECKED=",
                                "HALOGEN_ENABLE_THINKING=0")) for arg in cmd)
 cmd8 = launch(NEMO, Path("/models/nemochonk"), slots=8)
 assert "HALOGEN_KV_SLOTS=8" in cmd8 and cmd8[-1].endswith(HALOGEN_0242_DIGEST)
 cmd2 = launch(NEMO, Path("/models/nemochonk"), slots=2)
-assert "HALOGEN_KV_SLOTS=2" in cmd2 and cmd2[-1].endswith(HALOGEN_02311_DIGEST)
+assert "HALOGEN_KV_SLOTS=2" in cmd2 and cmd2[-1].endswith(HALOGEN_0242_DIGEST)
 
 # Run the package's own chat & mixed-batch verifier routing exports on the host, without loading the model.
 expected = [{"type": "function", "function": {"name": name, "arguments": args}}

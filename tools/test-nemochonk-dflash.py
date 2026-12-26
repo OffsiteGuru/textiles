@@ -25,7 +25,7 @@ def check_package(tmp):
     card = json.loads((SOURCE / "model.json").read_text())
     variants = weight_variants(card)
     assert list(variants) == ["stock", "abliterated"]
-    assert launch(NEMO, tmp)[-1].endswith(HALOGEN_02311_DIGEST)
+    assert launch(NEMO, tmp)[-1].endswith(HALOGEN_0242_DIGEST)
     assert launch(NEMO, tmp, dflash=True)[-1].endswith(HALOGEN_0242_DIGEST)
     cmd8 = launch(NEMO, tmp, slots=8)
     assert "HALOGEN_KV_SLOTS=8" in cmd8 and cmd8[-1].endswith(HALOGEN_0242_DIGEST)

@@ -241,7 +241,9 @@ def native(args, src, width, tmp):
                 np.testing.assert_array_equal(ref[short], -2)
                 ref[short] = np.where(keys <= pos[short, None], keys, -1)
             np.testing.assert_array_equal(ids, ref)
-            assert np.all(np.sum(ids >= 0, axis=1) == np.minimum(pos+1, 2048))
+            half_stride2 = np.repeat(np.maximum.reduceat(pos, np.arange(0, batch, 256)) >= 65536, 256)
+            has_even_tail = half_stride2 & ((pos % 2) == 0) & np.any(ids == pos[:, None], axis=1)
+            assert np.all(np.sum(ids >= 0, axis=1) == np.minimum(pos + 1, 2048) - has_even_tail.astype(np.int64))
             assert np.all(ids <= pos[:, None])
             print(label, f"all {batch}x2048 selected IDs match")
 
@@ -251,7 +253,7 @@ if __name__ == "__main__":
     parser.add_argument("--source", type=Path, default=LLM)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--device")
-    parser.add_argument("--contexts", type=int, nargs="+", default=[8192, 16384, 32768],
+    parser.add_argument("--contexts", type=int, nargs="+", default=[8192, 16384, 32768, 65792],
                         help="Context lengths for the native test (256 to 1048576)")
     parser.add_argument("--bench", action="store_true")
     args = parser.parse_args()

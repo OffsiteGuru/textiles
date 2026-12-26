@@ -85,7 +85,7 @@ per lane and 4,096-token prefill chunks. The preset sets `rows` and
 limit, and the kernels serve at most eight lanes. The installer defaults to
 `HALOGEN_KV_SLOTS=4` for conservative memory usage; pass `--slots 8` (or
 `--slots 2`) to `tools/install.py` to select 8 (or 2) concurrent sessions
-(`--slots 8` uses Halogen 0.24.2). The installer sets a default output limit of
+(all NemoChonk installs use Halogen 0.24.2). The installer sets a default output limit of
 8,192 tokens and a cap of 65,536 tokens.
 
 ### Cache retention

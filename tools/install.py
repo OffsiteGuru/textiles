@@ -131,7 +131,7 @@ def launch(model, dest, cache_dir=None, *, dflash=False, slots=4):
     if model == NEMO:
         if slots not in (2, 4, 8):
             raise ValueError(f"Unsupported NemoChonk slot count: {slots} (expected 2, 4, or 8)")
-        tag = HALOGEN_0242_DIGEST if (dflash or slots > 4) else HALOGEN_02311_DIGEST
+        tag = HALOGEN_0242_DIGEST
         env += ["HALOGEN_LOOM_MODE=native", f"HALOGEN_KV_SLOTS={slots}",
                 "HALOGEN_MAX_TOKENS_DEFAULT=8192", "HALOGEN_MAX_TOKENS_CAP=65536"]
     cmd = ["podman", "run", "--rm", "--device", "/dev/kfd", "--device", "/dev/dri",

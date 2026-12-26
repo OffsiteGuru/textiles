@@ -20137,24 +20137,34 @@ kernel.def export("dsa512_select_k") @dsa512_select_k() {
   %slice_live = scalar.cmpi sge, %sc_mp_raw, %c2048 : i32
   scf.if %slice_live {
     %sc_mp_hi = scalar.constant 1048575 : i32
-    %sc_mp_a = scalar.minsi %sc_mp_raw, %sc_mp_hi : i32
-    %sc_mp = scalar.maxsi %sc_mp_a, %c0 : i32
+    %ad_i256_sl = index.constant 256 : index
+    %ad_neg1_sl = scalar.constant -1 : i32
+    %ad_is_h0_tid = index.cmp ult, %tid, %ad_i256_sl : index
+    %ad_p_h0 = scf.select %ad_is_h0_tid, %sc_pall, %ad_neg1_sl : i32
+    %ad_p_h1 = scf.select %ad_is_h0_tid, %ad_neg1_sl, %sc_pall : i32
+    %ad_mp0_raw = kernel.workgroup.reduce<maxsi> %ad_p_h0 : i32
+    %ad_mp1_raw = kernel.workgroup.reduce<maxsi> %ad_p_h1 : i32
+    %ad_mp0_a = scalar.minsi %ad_mp0_raw, %sc_mp_hi : i32
+    %ad_mp0 = scalar.maxsi %ad_mp0_a, %c0 : i32
+    %ad_mp1_a = scalar.minsi %ad_mp1_raw, %sc_mp_hi : i32
+    %ad_mp1 = scalar.maxsi %ad_mp1_a, %c0 : i32
     %sc_c67 = scalar.constant 67 : i32
     %sc_sh6 = scalar.constant 6 : i32
-        %ad_t64_sl = scalar.constant 65536 : i32
-    %ad_use2_sl = scalar.cmpi sge, %sc_mp, %ad_t64_sl : i32
+    %ad_t64_sl = scalar.constant 65536 : i32
+    %ad_use2_h0 = scalar.cmpi sge, %ad_mp0, %ad_t64_sl : i32
+    %ad_use2_h1 = scalar.cmpi sge, %ad_mp1, %ad_t64_sl : i32
     %ad_z32_sl = scalar.constant 0 : i32
     %ad_1_32_sl = scalar.constant 1 : i32
     %ad_2_32_sl = scalar.constant 2 : i32
     %ad_1_i_sl = index.constant 1 : index
     %ad_2_i_sl = index.constant 2 : index
-    %ad_shift_sl = scf.select %ad_use2_sl, %ad_1_32_sl, %ad_z32_sl : i32
-    %ad_str_sl = scf.select %ad_use2_sl, %ad_2_i_sl, %ad_1_i_sl : index
-    %ad_str32_sl = scf.select %ad_use2_sl, %ad_2_32_sl, %ad_1_32_sl : i32
     %ad_k1024_sl = scalar.constant 1024 : i32
     %ad_k2048_sl = scalar.constant 2048 : i32
-    %ad_kwant_sl = scf.select %ad_use2_sl, %ad_k1024_sl, %ad_k2048_sl : i32
-    %sc_mp_b = scalar.shrsi %sc_mp, %ad_shift_sl : i32
+    %ad_sh0_sl = scf.select %ad_use2_h0, %ad_1_32_sl, %ad_z32_sl : i32
+    %ad_sh1_sl = scf.select %ad_use2_h1, %ad_1_32_sl, %ad_z32_sl : i32
+    %ad_mp0_b = scalar.shrsi %ad_mp0, %ad_sh0_sl : i32
+    %ad_mp1_b = scalar.shrsi %ad_mp1, %ad_sh1_sl : i32
+    %sc_mp_b = scalar.maxsi %ad_mp0_b, %ad_mp1_b : i32
     %sc_add67 = scalar.addi %sc_mp_b, %sc_c67 : i32
     %sc_q64 = scalar.shrui %sc_add67, %sc_sh6 : i32
     %sc_qodd = scalar.ori %sc_q64, %c1 : i32
@@ -20177,6 +20187,12 @@ kernel.def export("dsa512_select_k") @dsa512_select_k() {
         %p = view.load %pv[%row] : view<512xi32> -> i32
         %need_sel = scalar.cmpi sge, %p, %c2048 : i32
         scf.if %need_sel {
+          %ad_row_h0 = index.cmp ult, %row, %ad_i256_sl : index
+          %ad_use2_sl = scf.select %ad_row_h0, %ad_use2_h0, %ad_use2_h1 : i1
+          %ad_shift_sl = scf.select %ad_use2_sl, %ad_1_32_sl, %ad_z32_sl : i32
+          %ad_str_sl = scf.select %ad_use2_sl, %ad_2_i_sl, %ad_1_i_sl : index
+          %ad_str32_sl = scf.select %ad_use2_sl, %ad_2_32_sl, %ad_1_32_sl : i32
+          %ad_kwant_sl = scf.select %ad_use2_sl, %ad_k1024_sl, %ad_k2048_sl : i32
           %p_cl = scalar.minsi %p, %sc_mp_hi : i32
           %pb = scalar.assume %p_cl [range(%p_cl, 2048, 1048575)] : i32
           %pb_blk = scalar.shrsi %pb, %ad_shift_sl : i32
@@ -111761,19 +111777,31 @@ kernel.def export("dsa512_score_m") @dsa512_score_m() {
     %any_act = scalar.cmpi sle, %rmin32, %rmax32 : i32
     scf.if %any_act {
       %sc_mp_hi = scalar.constant 1048575 : i32
-      %sc_mp_a = scalar.minsi %sc_mp_raw, %sc_mp_hi : i32
-      %sc_mp = scalar.maxsi %sc_mp_a, %z32_r : i32
+      %ad_is_h0_tid = index.cmp ult, %tid, %c256 : index
+      %ad_p_h0 = scf.select %ad_is_h0_tid, %pos_wg_raw, %neg1_r : i32
+      %ad_p_h1 = scf.select %ad_is_h0_tid, %neg1_r, %pos_wg_raw : i32
+      %ad_mp0_raw = kernel.workgroup.reduce<maxsi> %ad_p_h0 : i32
+      %ad_mp1_raw = kernel.workgroup.reduce<maxsi> %ad_p_h1 : i32
+      %ad_mp0_a = scalar.minsi %ad_mp0_raw, %sc_mp_hi : i32
+      %ad_mp0 = scalar.maxsi %ad_mp0_a, %z32_r : i32
+      %ad_mp1_a = scalar.minsi %ad_mp1_raw, %sc_mp_hi : i32
+      %ad_mp1 = scalar.maxsi %ad_mp1_a, %z32_r : i32
       %sc_c67 = scalar.constant 67 : i32
       %sc_sh6 = scalar.constant 6 : i32
       %ad_t64_sc = scalar.constant 65536 : i32
-      %ad_use2_sc = scalar.cmpi sge, %sc_mp, %ad_t64_sc : i32
+      %ad_use2_h0 = scalar.cmpi sge, %ad_mp0, %ad_t64_sc : i32
+      %ad_use2_h1 = scalar.cmpi sge, %ad_mp1, %ad_t64_sc : i32
       %ad_z32_sc = scalar.constant 0 : i32
       %ad_1_32_sc = scalar.constant 1 : i32
       %ad_1_i_sc = index.constant 1 : index
       %ad_2_i_sc = index.constant 2 : index
-      %ad_shift_sc = scf.select %ad_use2_sc, %ad_1_32_sc, %ad_z32_sc : i32
-      %ad_str_sc = scf.select %ad_use2_sc, %ad_2_i_sc, %ad_1_i_sc : index
-      %sc_mp_b = scalar.shrsi %sc_mp, %ad_shift_sc : i32
+      %ad_sh0_sc = scf.select %ad_use2_h0, %ad_1_32_sc, %ad_z32_sc : i32
+      %ad_sh1_sc = scf.select %ad_use2_h1, %ad_1_32_sc, %ad_z32_sc : i32
+      %ad_mp0_b = scalar.shrsi %ad_mp0, %ad_sh0_sc : i32
+      %ad_mp1_b = scalar.shrsi %ad_mp1, %ad_sh1_sc : i32
+      %sc_mp_b = scalar.maxsi %ad_mp0_b, %ad_mp1_b : i32
+      %ad_same_str = scalar.cmpi eq, %ad_use2_h0, %ad_use2_h1 : i1
+      %ad_nhpass = scf.select %ad_same_str, %c1_r, %c2 : index
       %sc_add67 = scalar.addi %sc_mp_b, %sc_c67 : i32
       %sc_q64 = scalar.shrui %sc_add67, %sc_sh6 : i32
       %sc_c1 = scalar.constant 1 : i32
@@ -111824,14 +111852,12 @@ kernel.def export("dsa512_score_m") @dsa512_score_m() {
         %is_rc = scalar.cmpi eq, %row_wg_raw, %rc32 : i32
         %pos_wg = scf.select %is_rc, %pos_wg_raw, %neg1_r : i32
         %last_all = kernel.workgroup.reduce<maxsi> %pos_wg : i32
+        %pos_wg_h0 = scf.select %ad_is_h0_tid, %pos_wg, %neg1_r : i32
+        %pos_wg_h1 = scf.select %ad_is_h0_tid, %neg1_r, %pos_wg : i32
+        %last_all_h0 = kernel.workgroup.reduce<maxsi> %pos_wg_h0 : i32
+        %last_all_h1 = kernel.workgroup.reduce<maxsi> %pos_wg_h1 : i32
         %row_live = scalar.cmpi sge, %last_all, %cut : i32
         scf.if %row_live {
-          %sh_lp_ad = scalar.addi %sh5_lp, %ad_shift_sc : i32
-          %nb0_lp = scalar.shrsi %last_all, %sh_lp_ad : i32
-          %nb1_lp = scalar.addi %nb0_lp, %c1_32_lp : i32
-          %nb2_lp = scalar.minsi %nb1_lp, %c_lim_lp : i32
-          %nbb_lp = scalar.assume %nb2_lp [range(%nb2_lp, 0, 16384)] : i32
-          %blk_end = index.cast %nbb_lp : i32 to index
           %kv_at = func.call @kv_map(%row_origins, %rc_b) : (buffer, index) -> (offset)
           %k = buffer.view %arena[%k_off] : buffer -> view<33554432x128xi8>
           %kso_64 = index.add %k_off, %ks_d64 : offset
@@ -111842,7 +111868,25 @@ kernel.def export("dsa512_score_m") @dsa512_score_m() {
           %p_is_rc1 = scalar.cmpi eq, %row32_p1, %rc32 : i32
           %pos32_1 = scf.select %p_is_rc1, %pos32_r1, %neg1_r : i32
           %last1 = kernel.subgroup.reduce<maxsi> %pos32_1 : i32
-          scf.for %block = [%blk_wg to %blk_end step %blk_step] {
+          scf.for %hpass = [%c0 to %ad_nhpass step %c1_r] {
+            %hp_is0 = index.cmp eq, %hpass, %c0 : index
+            %ad_use2_sc = scf.select %hp_is0, %ad_use2_h0, %ad_use2_h1 : i1
+            %ad_shift_sc = scf.select %ad_use2_sc, %ad_1_32_sc, %ad_z32_sc : i32
+            %ad_str_sc = scf.select %ad_use2_sc, %ad_2_i_sc, %ad_1_i_sc : index
+            %last_hp_split = scf.select %hp_is0, %last_all_h0, %last_all_h1 : i32
+            %last_all_hp = scf.select %ad_same_str, %last_all, %last_hp_split : i32
+            %hp_live = scalar.cmpi sge, %last_all_hp, %cut : i32
+            scf.if %hp_live {
+              %qp_begin = scf.select %ad_same_str, %c0, %hpass : index
+              %hp_next = index.add %hpass, %c1_r : index
+              %qp_end = scf.select %ad_same_str, %c2, %hp_next : index
+              %sh_lp_ad = scalar.addi %sh5_lp, %ad_shift_sc : i32
+              %nb0_lp = scalar.shrsi %last_all_hp, %sh_lp_ad : i32
+              %nb1_lp = scalar.addi %nb0_lp, %c1_32_lp : i32
+              %nb2_lp = scalar.minsi %nb1_lp, %c_lim_lp : i32
+              %nbb_lp = scalar.assume %nb2_lp [range(%nb2_lp, 0, 16384)] : i32
+              %blk_end = index.cast %nbb_lp : i32 to index
+              scf.for %block = [%blk_wg to %blk_end step %blk_step] {
             %base = index.mul %block, %span : index
             %base_tok = index.mul %base, %ad_str_sc : index
             %first = index.cast %base_tok : index to i32
@@ -111850,7 +111894,7 @@ kernel.def export("dsa512_score_m") @dsa512_score_m() {
             %kr_tok = index.mul %kr, %ad_str_sc : index
             %ks_raw = index.add %base_tok, %kr_tok : index
             %ks_i = index.cast %ks_raw : index to i32
-            %ks_ok = scalar.cmpi sge, %last_all, %ks_i : i32
+            %ks_ok = scalar.cmpi sge, %last_all_hp, %ks_i : i32
             %ks_safe_position = scf.select %ks_ok, %ks_raw, %base_tok : index
             %kv_sum = func.call @kv_row(%row_origins, %kv_at, %ks_safe_position) : (buffer, offset, index) -> (index)
             %ks_safe = index.assume %kv_sum [range(%kv_sum, 0, 33554431)] : index
@@ -111871,7 +111915,7 @@ kernel.def export("dsa512_score_m") @dsa512_score_m() {
             %need0 = scalar.maxsi %cut, %idx0 : i32
             %idx1 = index.cast %s1_tok : index to i32
             %need1 = scalar.maxsi %cut, %idx1 : i32
-            scf.for %qpass = [%c0 to %c2 step %c1_r] {
+            scf.for %qpass = [%qp_begin to %qp_end step %c1_r] {
               %is_qp0 = index.cmp eq, %qpass, %c0 : index
               %last = scf.select %is_qp0, %last0, %last1 : i32
               %live = scalar.cmpi sge, %last, %need : i32
@@ -112331,6 +112375,8 @@ kernel.def export("dsa512_score_m") @dsa512_score_m() {
               }
             }
             kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+              }
+            }
           }
         }
       }
