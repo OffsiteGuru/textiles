@@ -61,7 +61,7 @@ def check_package(tmp):
     assert text.count("kernel.launch @draft_limit_history(") == 1
     assert text.count("kernel.launch @draft_publish_8(") == 4
     assert text.count("kernel.launch @draft_publish_2048(") == 1
-    end = 51036416 + 8 * 5 * 2048 * 4 * 128 * 2
+    end = 51249152 + 16 * 5 * 2048 * 4 * 128 * 2
     assert text.count(f"index.constant {end} : offset") == 5
     assert f"scalar.constant {end + 16} : i64" in (package / "program/storage.loom").read_text()
 
@@ -124,9 +124,10 @@ def check_install(tmp):
     for variant, suffix, origin_key, slots in (
         (None, "-dflash", "prepared", None),
         ("abliterated", "-abliterated-dflash", "prepared_abliterated", 8),
+        ("abliterated", "-abliterated-dflash", "prepared_abliterated", 16),
     ):
         args = SimpleNamespace(
-            dest=tmp / "models", variant=variant, weights=None, dflash=True,
+            dest=tmp / f"models-{slots or 'default'}", variant=variant, weights=None, dflash=True,
             dflash_checkpoint=tmp / "local.safetensors", cache_dir=None, slots=slots, run=False,
         )
         with (
@@ -202,12 +203,12 @@ def kernel(text, name):
             "workgroups(%route_x,", f"workgroups({groups},"
         )
         body = header + "} launch(" + code
-    # The four-word descriptor can be tested without allocating 135 MB per case.
-    return body.replace("index.constant 134922496 : offset", "index.constant 0 : offset")
+    # The four-word descriptor can be tested without allocating 219 MB per case.
+    return body.replace("index.constant 219021312 : offset", "index.constant 0 : offset")
 
 
 def metadata(start, size=8, spans=1, owner=0, seed=4279, credit=8, fresh=False, selected=True):
-    meta = np.zeros(76, "<i4")
+    meta = np.zeros(4 + 16 * 9, "<i4")
     meta[:4] = [spans, 2, 0, spans * size]
     flags = (1 if selected else 0) | (4 | (credit << 8) if credit else 0) | (64 if fresh else 0)
     for i in range(spans):

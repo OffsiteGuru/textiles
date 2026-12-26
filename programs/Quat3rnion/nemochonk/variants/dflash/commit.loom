@@ -43,9 +43,9 @@ kernel.def export("dflash_commit_map") @dflash_commit_map() {
   %z = index.constant 0 : offset
   %start_rec = index.constant 16 : offset
   %mh = buffer.view %meta[%z] : buffer -> view<4xi32>
-  %mr = buffer.view %meta[%start_rec] : buffer -> view<8x9xi32>
+  %mr = buffer.view %meta[%start_rec] : buffer -> view<16x9xi32>
   %ch = buffer.view %committed[%z] : buffer -> view<4xi32>
-  %cr = buffer.view %committed[%start_rec] : buffer -> view<8x9xi32>
+  %cr = buffer.view %committed[%start_rec] : buffer -> view<16x9xi32>
   %p = buffer.view %pack[%z] : buffer -> view<16xi32>
   %inv_freq = buffer.view %frequencies[%z] : buffer -> view<64xf32>
   %out = buffer.view %position[%z] : buffer -> view<8xi32>
@@ -63,7 +63,7 @@ kernel.def export("dflash_commit_map") @dflash_commit_map() {
   %eligible = scalar.andi %single, %single_commit : i1
   %cursor = view.load %p[2] : view<16xi32> -> i32
   %live = view.load %p[6] : view<16xi32> -> i32
-  %done = view.load %cr[0, 0] : view<8x9xi32> -> i32
+  %done = view.load %cr[0, 0] : view<16x9xi32> -> i32
   %n = scalar.minsi %live, %done : i32
   %row32 = index.cast %row : index to i32
   %offset = scalar.subi %row32, %cursor : i32
@@ -71,7 +71,7 @@ kernel.def export("dflash_commit_map") @dflash_commit_map() {
   %any = scalar.cmpi sgt, %n, %zero : i32
   %bound = scalar.andi %valid, %any : i1
   %write = scalar.andi %eligible, %bound : i1
-  %base = view.load %mr[0, 1] : view<8x9xi32> -> i32
+  %base = view.load %mr[0, 1] : view<16x9xi32> -> i32
   %absolute = scalar.addi %base, %offset : i32
   %pos = scf.select %write, %absolute, %nil : i32
   %act = buffer.view %active_out[%z] : buffer -> view<1xi32>
@@ -439,12 +439,12 @@ kernel.def export("context_scatter") @context_scatter(%active: buffer) {
   %phase = buffer.view %angles[%o] : buffer -> view<8x2x64xf32>
   %m = buffer.view %metadata[%o] : buffer -> view<8xi32>
   %record_at = index.constant 16 : offset
-  %records = buffer.view %request[%record_at] : buffer -> view<8x9xi32>
-  %request_slot = view.load %records[0, 3] : view<8x9xi32> -> i32
-  %request_bound = scalar.assume %request_slot [range(%request_slot, 0, 7)] : i32
+  %records = buffer.view %request[%record_at] : buffer -> view<16x9xi32>
+  %request_slot = view.load %records[0, 3] : view<16x9xi32> -> i32
+  %request_bound = scalar.assume %request_slot [range(%request_slot, 0, 15)] : i32
   %active_request = index.cast %request_bound : i32 to index
-  %ring_at = index.constant 51036416 : offset
-  %y = buffer.view %ring[%ring_at] : buffer -> view<8x5x2048x4x128xbf16>
+  %ring_at = index.constant 51249152 : offset
+  %y = buffer.view %ring[%ring_at] : buffer -> view<16x5x2048x4x128xbf16>
   %row = kernel.workgroup.id<y> : index
   %head = kernel.workgroup.id<x> : index
   %lane = kernel.workitem.id<x> : index
@@ -502,7 +502,7 @@ kernel.def export("context_scatter") @context_scatter(%active: buffer) {
     } else {
       scf.yield %fixed : bf16
     }
-    view.store %stored, %y[%active_request, %layer, %slot, %stream, %lane] : bf16, view<8x5x2048x4x128xbf16>
+    view.store %stored, %y[%active_request, %layer, %slot, %stream, %lane] : bf16, view<16x5x2048x4x128xbf16>
   }
   kernel.return
 }

@@ -130,8 +130,8 @@ def launch(model, dest, cache_dir=None, *, dflash=False, slots=4):
     tag = ":latest"
     env = ["HALOGEN_CHECKPOINT=/models/package", "HALOGEN_LOOM_PRESET=chat"]
     if model == NEMO:
-        if slots not in (2, 4, 8):
-            raise ValueError(f"Unsupported NemoChonk slot count: {slots} (expected 2, 4, or 8)")
+        if slots not in (2, 4, 8, 16):
+            raise ValueError(f"Unsupported NemoChonk slot count: {slots} (expected 2, 4, 8, or 16)")
         tag = HALOGEN_0242_DIGEST
         env += ["HALOGEN_LOOM_MODE=native", f"HALOGEN_KV_SLOTS={slots}",
                 "HALOGEN_MAX_TOKENS_DEFAULT=8192", "HALOGEN_MAX_TOKENS_CAP=65536"]
@@ -281,8 +281,8 @@ def main():
                         help="use a local pinned DFlash2 model.safetensors instead of downloading it")
     parser.add_argument("--cache-dir", type=Path,
                         help="NemoChonk / DeepSeek-V4.1-Flash: create a private 64 GiB disk cache for conversation state")
-    parser.add_argument("--slots", type=int, choices=(2, 4, 8),
-                        help="NemoChonk (2, 4, 8) / DeepSeek-V4.1-Flash (2, 4): concurrent KV session slots (default: 4)")
+    parser.add_argument("--slots", type=int, choices=(2, 4, 8, 16),
+                        help="NemoChonk (2, 4, 8, 16) / DeepSeek-V4.1-Flash (2, 4): concurrent KV session slots (default: 4)")
     parser.add_argument("--run", action="store_true", help="start Halogen after installation")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as checkout:

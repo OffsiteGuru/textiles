@@ -44,7 +44,7 @@ for effort in ("low", "high", "max"):
 
 card = json.loads((package / "model.json").read_text())
 assert card["presets"]["chat"]["execution"]["rows"] == 8
-assert card["presets"]["chat"]["execution"]["max_sessions"] == 8
+assert card["presets"]["chat"]["execution"]["max_sessions"] == 16
 assert card["services"]["chat"]["components"]["image"]["version"] == 1
 assert config["vision"]["family"] == "pixtral"
 for marker, token_id in config["vision"]["markers"].items():
@@ -72,6 +72,8 @@ assert not any(arg.startswith(("HALOGEN_TOKENIZER=", "HALOGEN_TEMPLATE_UNCHECKED
                                "HALOGEN_ENABLE_THINKING=0")) for arg in cmd)
 cmd8 = launch(NEMO, Path("/models/nemochonk"), slots=8)
 assert "HALOGEN_KV_SLOTS=8" in cmd8 and cmd8[-1].endswith(HALOGEN_0242_DIGEST)
+cmd16 = launch(NEMO, Path("/models/nemochonk"), slots=16)
+assert "HALOGEN_KV_SLOTS=16" in cmd16 and cmd16[-1].endswith(HALOGEN_0242_DIGEST)
 cmd2 = launch(NEMO, Path("/models/nemochonk"), slots=2)
 assert "HALOGEN_KV_SLOTS=2" in cmd2 and cmd2[-1].endswith(HALOGEN_0242_DIGEST)
 
@@ -260,7 +262,7 @@ def run_gpu_checks():
             cname = f"map_tokens_4096_{n_spans}spans"
             cases.append(cname)
             code.append(f"check.case public @{cname} {{")
-            m = np.zeros(4 + 8 * 9, "<i4")
+            m = np.zeros(4 + 16 * 9, "<i4")
             m[0] = n_spans
             want_pos = np.full(4096, -1, "<i4")
             want_row = np.full(4096, -1, "<i4")

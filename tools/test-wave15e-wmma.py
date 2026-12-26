@@ -176,8 +176,10 @@ def check_graph(src: str) -> None:
     assert len(re.findall(r"kernel\.launch @v16c_pre_512_768_round_wmma\(", src)) == 28
     assert len(re.findall(r"kernel\.launch @v16c_pre_512_768_round\(", src)) == 0
 
-    # Verify all 8 v16c DSA layers launch @v16c_fuse_dsa_index_wmma
-    assert len(re.findall(r"kernel\.launch @v16c_fuse_dsa_index_wmma\(", src)) == 8
+    # Verify all 8 v16c DSA layers (plus 1 reused in p16 MTP propose) launch @v16c_fuse_dsa_index_wmma
+    lv_sec = src[src.index("command.def public @llm_verify()"):src.index("command.def public @llm_mtp_propose()")]
+    assert len(re.findall(r"kernel\.launch @v16c_fuse_dsa_index_wmma\(", lv_sec)) == 8
+    assert len(re.findall(r"kernel\.launch @v16c_fuse_dsa_index_wmma\(", src)) >= 8
     assert len(re.findall(r"kernel\.launch @v16c_fuse_dsa_index\(", src)) == 0
 
     # Verify warm_c32 and p8 wiring

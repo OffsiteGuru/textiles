@@ -9,11 +9,11 @@ kernel.def export("dflash_draft_metadata") @dflash_draft_metadata() {
   %g = buffer.view %geometry[%o] : buffer -> view<3xi32>
   %s = buffer.view %sampler[%o] : buffer -> view<3xi32>
   %record_at = index.constant 16 : offset
-  %records = buffer.view %request[%record_at] : buffer -> view<8x9xi32>
-  %request_slot = view.load %records[0, 3] : view<8x9xi32> -> i32
-  %start = view.load %records[0, 1] : view<8x9xi32> -> i32
-  %cursor = view.load %records[0, 4] : view<8x9xi32> -> i32
-  %seed = view.load %records[0, 8] : view<8x9xi32> -> i32
+  %records = buffer.view %request[%record_at] : buffer -> view<16x9xi32>
+  %request_slot = view.load %records[0, 3] : view<16x9xi32> -> i32
+  %start = view.load %records[0, 1] : view<16x9xi32> -> i32
+  %cursor = view.load %records[0, 4] : view<16x9xi32> -> i32
+  %seed = view.load %records[0, 8] : view<16x9xi32> -> i32
   %safe = scalar.assume %cursor [range(%cursor, 0, 4095)] : i32
   %idx = index.cast %safe : i32 to index
   %at = func.call @packet_offset(%request, %idx) : (buffer, index) -> (offset)
@@ -30,8 +30,8 @@ kernel.def export("dflash_draft_metadata") @dflash_draft_metadata() {
   view.store %id, %s[2] : i32, view<3xi32>
   %header = buffer.view %request[%o] : buffer -> view<4xi32>
   %single = view.load %header[0] : view<4xi32> -> i32
-  %slots = view.load %records[0, 0] : view<8x9xi32> -> i32
-  %flags = view.load %records[0, 6] : view<8x9xi32> -> i32
+  %slots = view.load %records[0, 0] : view<16x9xi32> -> i32
+  %flags = view.load %records[0, 6] : view<16x9xi32> -> i32
   %zero = scalar.constant 0 : i32
   %one = scalar.constant 1 : i32
   %spec_bit = scalar.constant 4 : i32

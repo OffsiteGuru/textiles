@@ -418,10 +418,10 @@ kernel.def export("draft_attn_wmma_split") @draft_attn_wmma_split(%active: buffe
   %part_o = buffer.view %partial[%o] : buffer -> view<8x8x16x128xf32>
   %o_ml = index.constant 524288 : offset
   %part_ml = buffer.view %partial[%o_ml] : buffer -> view<8x16x8x2xf32>
-  %ring_at = index.constant 51036416 : offset
+  %ring_at = index.constant 51249152 : offset
   %ring_a = buffer.assume.alignment %residual {minimum_alignment = 16} : buffer
   %self_a = buffer.assume.alignment %self_kv {minimum_alignment = 16} : buffer
-  %ring = buffer.view %ring_a[%ring_at] : buffer -> view<8x5x2048x4x8x16xbf16>
+  %ring = buffer.view %ring_a[%ring_at] : buffer -> view<16x5x2048x4x8x16xbf16>
   %skv = buffer.view %self_a[%o] : buffer -> view<8x4x8x16xbf16>
   %split = kernel.workgroup.id<x> : index
   %q_pair = kernel.workgroup.id<y> : index
@@ -479,7 +479,7 @@ kernel.def export("draft_attn_wmma_split") @draft_attn_wmma_split(%active: buffe
   %t_end = scf.select %t_end_lt, %t_end0, %n_tiles : index
   %beg = view.load %m_ctx[1] : view<3xi32> -> i32
   %req = view.load %m_ctx[2] : view<3xi32> -> i32
-  %req_b = scalar.assume %req [range(%req, 0, 7)] : i32
+  %req_b = scalar.assume %req [range(%req, 0, 15)] : i32
   %slot = index.cast %req_b : i32 to index
   %layer_b = index.assume %layer [range(%layer, 0, 4)] : index
   %v_stream = index.add %kv_head, %i2 : index
@@ -567,8 +567,8 @@ kernel.def export("draft_attn_wmma_split") @draft_attn_wmma_split(%active: buffe
         %wr_k = scalar.andi %abs_k, %mask2047 : i32
         %va_k = scalar.assume %wr_k [range(%wr_k, 0, 2047)] : i32
         %loc_k = index.cast %va_k : i32 to index
-        %rk0 = vector.load %ring[%slot, %layer_b, %loc_k, %kv_head, %d16_0, 0] : view<8x5x2048x4x8x16xbf16> -> vector<16xbf16>
-        %rk1 = vector.load %ring[%slot, %layer_b, %loc_k, %kv_head, %d16_1, 0] : view<8x5x2048x4x8x16xbf16> -> vector<16xbf16>
+        %rk0 = vector.load %ring[%slot, %layer_b, %loc_k, %kv_head, %d16_0, 0] : view<16x5x2048x4x8x16xbf16> -> vector<16xbf16>
+        %rk1 = vector.load %ring[%slot, %layer_b, %loc_k, %kv_head, %d16_1, 0] : view<16x5x2048x4x8x16xbf16> -> vector<16xbf16>
         scf.yield %rk0, %rk1 : vector<16xbf16>, vector<16xbf16>
       } else {
         %sk_t = index.sub %t_k, %prefix : index
@@ -611,7 +611,7 @@ kernel.def export("draft_attn_wmma_split") @draft_attn_wmma_split(%active: buffe
         %wr_v = scalar.andi %abs_v, %mask2047 : i32
         %va_v = scalar.assume %wr_v [range(%wr_v, 0, 2047)] : i32
         %loc_v = index.cast %va_v : i32 to index
-        %rv = vector.load %ring[%slot, %layer_b, %loc_v, %v_stream, %v_d16, 0] : view<8x5x2048x4x8x16xbf16> -> vector<16xbf16>
+        %rv = vector.load %ring[%slot, %layer_b, %loc_v, %v_stream, %v_d16, 0] : view<16x5x2048x4x8x16xbf16> -> vector<16xbf16>
         scf.yield %rv : vector<16xbf16>
       } else {
         %sv_t = index.sub %t_v, %prefix : index

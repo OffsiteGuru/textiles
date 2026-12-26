@@ -88,7 +88,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %limits_ok = scalar.andi %few_shapes, %short_context : i1
   %supported = scalar.andi %mode_ok, %limits_ok : i1
   %one_nemo = scalar.constant 1 : i64
-  %max_rows = scalar.constant 8 : i64
+  %max_rows = scalar.constant 16 : i64
   %row_ge1 = scalar.cmpi uge, %rows, %one_nemo : i64
   %row_le4 = scalar.cmpi ule, %rows, %max_rows : i64
   %one_row = scalar.andi %row_ge1, %row_le4 : i1
@@ -244,17 +244,26 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
       }
       %c32_sh = scalar.constant 32 : i64
       %c64_sh = scalar.constant 64 : i64
+      %c128_sh = scalar.constant 128 : i64
       %is_v16_sh = scalar.cmpi eq, %tokens, %c64_sh : i64
       scf.if %is_v16_sh {
         %v16_at = index.constant 1688 : offset
         %v16_v = buffer.view %state[%v16_at] : buffer -> view<2xi32>
         view.store %vstage, %v16_v[0] : i32, view<2xi32>
       }
+      %is_v32_sh = scalar.cmpi eq, %tokens, %c128_sh : i64
+      scf.if %is_v32_sh {
+        %v32_at = index.constant 1676 : offset
+        %v32_v = buffer.view %state[%v32_at] : buffer -> view<1xi32>
+        view.store %vstage, %v32_v[0] : i32, view<1xi32>
+      }
       %sk_le32 = scalar.cmpi ule, %tokens, %c32_sh : i64
       %sk_0 = scalar.constant 0 : i32
       %sk_1 = scalar.constant 1 : i32
       %sk_2 = scalar.constant 2 : i32
-      %sk_a = scf.select %is_v16_sh, %sk_2, %sk_0 : i32
+      %sk_3 = scalar.constant 3 : i32
+      %sk_b = scf.select %is_v32_sh, %sk_3, %sk_0 : i32
+      %sk_a = scf.select %is_v16_sh, %sk_2, %sk_b : i32
       %sk_val = scf.select %sk_le32, %sk_1, %sk_a : i32
       %sk_base = index.constant 1696 : offset
       %sk_ioff = index.cast %i : index to offset

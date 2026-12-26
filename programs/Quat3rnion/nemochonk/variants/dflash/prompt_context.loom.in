@@ -11,12 +11,12 @@ kernel.def export("prompt_scatter_${rows}") @prompt_scatter_${rows}() {
   %phase = buffer.view %angles[%o] : buffer -> view<${rows}x2x64xf32>
   %m = buffer.view %metadata[%o] : buffer -> view<${rows}xi32>
   %record_at = index.constant 16 : offset
-  %records = buffer.view %request[%record_at] : buffer -> view<8x9xi32>
-  %request_slot = view.load %records[0, 3] : view<8x9xi32> -> i32
-  %request_bound = scalar.assume %request_slot [range(%request_slot, 0, 7)] : i32
+  %records = buffer.view %request[%record_at] : buffer -> view<16x9xi32>
+  %request_slot = view.load %records[0, 3] : view<16x9xi32> -> i32
+  %request_bound = scalar.assume %request_slot [range(%request_slot, 0, 15)] : i32
   %active_request = index.cast %request_bound : i32 to index
-  %ring_at = index.constant 51036416 : offset
-  %y = buffer.view %ring[%ring_at] : buffer -> view<8x5x2048x4x128xbf16>
+  %ring_at = index.constant 51249152 : offset
+  %y = buffer.view %ring[%ring_at] : buffer -> view<16x5x2048x4x128xbf16>
   %row = kernel.workgroup.id<y> : index
   %head = kernel.workgroup.id<x> : index
   %lane = kernel.workitem.id<x> : index
@@ -74,7 +74,7 @@ kernel.def export("prompt_scatter_${rows}") @prompt_scatter_${rows}() {
     } else {
       scf.yield %fixed : bf16
     }
-    view.store %stored, %y[%active_request, %layer, %slot, %stream, %lane] : bf16, view<8x5x2048x4x128xbf16>
+    view.store %stored, %y[%active_request, %layer, %slot, %stream, %lane] : bf16, view<16x5x2048x4x128xbf16>
   }
   kernel.return
 }
