@@ -1,3 +1,5 @@
+config.decl @llm.logits : i1
+
 // DeepSeek-V4.1-Flash-1214 storage layout:
 // - Paged compressed KV + index-key pools (64 positions/page, 4 KV source owners: blocks 2, 8, 14, 20):
 //     compressed KV FP4-E4M3: 288 B/pos; index keys FP4-E8M0: 68 B/pos -> 356 B/pos/owner (1,424 B/pos total across 4 owners).
@@ -117,6 +119,15 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   func.call @allocation(%allocations, %c3, %table_bytes, %c0_i64) : (buffer, index, i64, i64)
   func.call @allocation(%allocations, %c4, %token_bytes, %c0_i64) : (buffer, index, i64, i64)
   func.call @allocation(%allocations, %c5, %span_floor, %c0_i64) : (buffer, index, i64, i64)
+  %logits_on = config.get @llm.logits : i1
+  scf.if %logits_on {
+    %logit_region = scalar.constant 32768 : i64
+    %logit_row = scalar.constant 517120 : i64
+    %logit_slots = scalar.minsi %span_capacity, %rows : i64
+    %logit_rows = scalar.muli %logit_slots, %logit_row : i64
+    %logit_total = scalar.addi %logit_region, %logit_rows : i64
+    func.call @allocation(%allocations, %c5, %logit_total, %c0_i64) : (buffer, index, i64, i64)
+  }
 
   // DSpark allocations (carry, committed, verify results, 3-tower draft ring, draft page table)
   %carry_stride = scalar.constant 61440 : i64

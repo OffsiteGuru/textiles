@@ -1,3 +1,4 @@
+config.decl @llm.logits : i1
 // DeepSeek-V4.1-Flash-1214 (VQ13-INT8 + VQ12 + DSpark) stage preparation.
 // Streams blk.{37,38,39}.moe.{gate,up,down}.indices (7.644 GB) via read_indirect
 // so resident GPU parameters fit under stock Halogen 0.24.2 (110 GB elastic budget).
@@ -17,6 +18,8 @@ global.rodata.def @engram_root = bytes("6c6c6d5f656e6772616d5f7265717565737473")
 global.rodata.def @model_scope = bytes("6d6f64656c")
 // Stage root names
 global.rodata.def @advance_root = bytes("6c6c6d5f616476616e6365")
+global.rodata.def @advance_res38_root = bytes("6c6c6d5f616476616e63655f7265733338")
+global.rodata.def @replay_dec_res38_root = bytes("6c6c6d5f7265706c61795f6465635f7265733338")
 global.rodata.def @advance_enc_root = bytes("6c6c6d5f616476616e63655f656e63")
 global.rodata.def @replay_dec_root = bytes("6c6c6d5f7265706c61795f646563")
 global.rodata.def @warm_replay_root = bytes("6c6c6d5f6d74705f7761726d5f7265706c6179")
@@ -45,6 +48,7 @@ global.rodata.def @l39_post_ver_root = bytes("6c6c6d5f6c33395f706f73745f766572")
 // Config keys
 global.rodata.def @context_key = bytes("6c6c6d2e636f6e74657874")
 global.rodata.def @spans_key = bytes("6c6c6d2e7370616e73")
+global.rodata.def @logit_slots_key = bytes("6c6c6d2e6c6f6769745f736c6f7473")
 global.rodata.def @tokens_key = bytes("6c6c6d2e746f6b656e73")
 global.rodata.def @pool_key = bytes("6c6c6d2e706f6f6c")
 global.rodata.def @draft_depth_key = bytes("6c6c6d2e64726166745f6465707468")
@@ -139,11 +143,26 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
 
   %bounded_count = scalar.assume %shape_count [range(%shape_count, 1, 128)] : i64
   %count = index.cast %bounded_count : i64 to index
-  %state_bytes = index.constant 8000 : offset
+  %state_bytes = index.constant 44000 : offset
   %state = buffer.alloca<private> align(8) %state_bytes : buffer
   buffer.fill %c0_i32, %state[%origin], %state_bytes : i32
 
   %shape_view = buffer.view %shapes[%origin] : buffer -> view<[%count]x2xi64>
+  %sh_cnt_off = index.constant 8272 : offset
+  %sh_cnt_v = buffer.view %state[%sh_cnt_off] : buffer -> view<1xi32>
+  %cnt32_sv = index.cast %count : index to i32
+  view.store %cnt32_sv, %sh_cnt_v[0] : i32, view<1xi32>
+  %sh_tbl_off = index.constant 41216 : offset
+  %sh_tbl_v = buffer.view %state[%sh_tbl_off] : buffer -> view<128x2xi32>
+  scf.for %si = [%c0 to %count step %c1] {
+    %sib = index.assume %si [range(%si, 0, 127)] : index
+    %st64 = view.load %shape_view[%sib, 0] : view<[%count]x2xi64> -> i64
+    %ss64 = view.load %shape_view[%sib, 1] : view<[%count]x2xi64> -> i64
+    %st32 = scalar.trunci %st64 : i64 to i32
+    %ss32 = scalar.trunci %ss64 : i64 to i32
+    view.store %st32, %sh_tbl_v[%sib, 0] : i32, view<128x2xi32>
+    view.store %ss32, %sh_tbl_v[%sib, 1] : i32, view<128x2xi32>
+  }
   // Pre-scan shapes to compute maximum & span_capacity so llm.xbuf_max is known before stage registration.
   %maximum, %span_capacity = scf.for %i = [%c0 to %count step %c1](%prev_t = %c0_i64 : i64, %prev_s = %c0_i64 : i64) -> (i64, i64) {
     %toks = view.load %shape_view[%i, 0] : view<[%count]x2xi64> -> i64
@@ -178,7 +197,10 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %l38v_view = buffer.view %state[%l38v_off] : buffer -> view<[%count]xi32>
   %l39v_view = buffer.view %state[%l39v_off] : buffer -> view<[%count]xi32>
 
-  %adv_root = global.load @advance_root : buffer
+  %drafting_early = scalar.cmpi ne, %draft_depth, %c0_i32 : i32
+  %adv_root_base = global.load @advance_root : buffer
+  %adv_root_r38 = global.load @advance_res38_root : buffer
+  %adv_root = scf.select %drafting_early, %adv_root_base, %adv_root_r38 : buffer
   %req_root = global.load @engram_root : buffer
   %req_at = index.constant 2176 : offset
   %req_lengths = index.constant 2696 : offset
@@ -197,6 +219,8 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %l39v_root = global.load @l39_post_ver_root : buffer
   %ctx_key = global.load @context_key : buffer
   %sp_key = global.load @spans_key : buffer
+  %logits_cfg = config.get @llm.logits : i1
+  %logit_slots_key = global.load @logit_slots_key : buffer
   %tok_key = global.load @tokens_key : buffer
   %pool_key = global.load @pool_key : buffer
   %xbuf_key = global.load @xbuf_max_key : buffer
@@ -212,6 +236,10 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     func.call @config_i64(%st, %pool_key, %pool) : (i32, buffer, i64)
     func.call @config_i64(%st, %tok_key, %toks) : (i32, buffer, i64)
     func.call @config_i64(%st, %sp_key, %sps) : (i32, buffer, i64)
+    scf.if %logits_cfg {
+      %ls_st = scalar.minsi %sps, %rows : i64
+      func.call @config_i64(%st, %logit_slots_key, %ls_st) : (i32, buffer, i64)
+    }
     func.call @config_i64(%st, %xbuf_key, %xbuf_max) : (i32, buffer, i64)
     func.call @parameter(%st, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
     view.store %st, %adv_view[%i] : i32, view<[%count]xi32>
@@ -235,25 +263,24 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     func.call @config_i64(%me, %fmt_key, %c0_i64) : (i32, buffer, i64)
     view.store %me, %mexec_view[%i] : i32, view<[%count]xi32>
 
-    %s37 = func.call @stage(%l37a_root, %tag) : (buffer, i64) -> (i32)
-    func.call @config_i64(%s37, %pool_key, %pool) : (i32, buffer, i64)
-    func.call @config_i64(%s37, %tok_key, %toks) : (i32, buffer, i64)
-    func.call @config_i64(%s37, %sp_key, %sps) : (i32, buffer, i64)
-    func.call @config_i64(%s37, %xbuf_key, %xbuf_max) : (i32, buffer, i64)
-    func.call @parameter(%s37, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
-    view.store %s37, %l37a_view[%i] : i32, view<[%count]xi32>
 
-    %s38 = func.call @stage(%l38a_root, %tag) : (buffer, i64) -> (i32)
-    func.call @config_i64(%s38, %pool_key, %pool) : (i32, buffer, i64)
-    func.call @config_i64(%s38, %tok_key, %toks) : (i32, buffer, i64)
-    func.call @config_i64(%s38, %sp_key, %sps) : (i32, buffer, i64)
-    func.call @config_i64(%s38, %xbuf_key, %xbuf_max) : (i32, buffer, i64)
-    func.call @parameter(%s38, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
-    view.store %s38, %l38a_view[%i] : i32, view<[%count]xi32>
+    scf.if %drafting_early {
+      %s38 = func.call @stage(%l38a_root, %tag) : (buffer, i64) -> (i32)
+      func.call @config_i64(%s38, %pool_key, %pool) : (i32, buffer, i64)
+      func.call @config_i64(%s38, %tok_key, %toks) : (i32, buffer, i64)
+      func.call @config_i64(%s38, %sp_key, %sps) : (i32, buffer, i64)
+      func.call @config_i64(%s38, %xbuf_key, %xbuf_max) : (i32, buffer, i64)
+      func.call @parameter(%s38, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      view.store %s38, %l38a_view[%i] : i32, view<[%count]xi32>
+    }
 
     %s39 = func.call @stage(%l39a_root, %tag) : (buffer, i64) -> (i32)
     func.call @config_i64(%s39, %tok_key, %toks) : (i32, buffer, i64)
     func.call @config_i64(%s39, %sp_key, %sps) : (i32, buffer, i64)
+    scf.if %logits_cfg {
+      %ls_39 = scalar.minsi %sps, %rows : i64
+      func.call @config_i64(%s39, %logit_slots_key, %ls_39) : (i32, buffer, i64)
+    }
     func.call @config_i64(%s39, %xbuf_key, %xbuf_max) : (i32, buffer, i64)
     func.call @parameter(%s39, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
     view.store %s39, %l39a_view[%i] : i32, view<[%count]xi32>
@@ -265,16 +292,17 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %p37_root = global.load @moe_plan_37_root : buffer
   %p38_root = global.load @moe_plan_38_root : buffer
   %p39_root = global.load @moe_plan_39_root : buffer
-  %p37 = func.call @stage(%p37_root, %c0_i64) : (buffer, i64) -> (i32)
-  func.call @config_i64(%p37, %xbuf_key, %xbuf_max) : (i32, buffer, i64)
-  func.call @parameter(%p37, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
-  %p38 = func.call @stage(%p38_root, %c0_i64) : (buffer, i64) -> (i32)
-  func.call @config_i64(%p38, %xbuf_key, %xbuf_max) : (i32, buffer, i64)
-  func.call @parameter(%p38, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+  %p38 = scf.if %drafting_early -> (i32) {
+    %p38_in = func.call @stage(%p38_root, %c0_i64) : (buffer, i64) -> (i32)
+    func.call @config_i64(%p38_in, %xbuf_key, %xbuf_max) : (i32, buffer, i64)
+    func.call @parameter(%p38_in, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+    scf.yield %p38_in : i32
+  } else {
+    scf.yield %c0_i32 : i32
+  }
   %p39 = func.call @stage(%p39_root, %c0_i64) : (buffer, i64) -> (i32)
   func.call @config_i64(%p39, %xbuf_key, %xbuf_max) : (i32, buffer, i64)
   func.call @parameter(%p39, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
-  view.store %p37, %sfix[0] : i32, view<9xi32>
   view.store %p38, %sfix[1] : i32, view<9xi32>
   view.store %p39, %sfix[2] : i32, view<9xi32>
 
@@ -366,13 +394,6 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
       func.call @parameter(%vst, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
       view.store %vst, %ver_view[%i] : i32, view<[%count]xi32>
 
-      %v37 = func.call @stage(%l37v_root, %tag) : (buffer, i64) -> (i32)
-      func.call @config_i64(%v37, %pool_key, %pool) : (i32, buffer, i64)
-      func.call @config_i64(%v37, %tok_key, %toks) : (i32, buffer, i64)
-      func.call @config_i64(%v37, %sp_key, %sps) : (i32, buffer, i64)
-      func.call @config_i64(%v37, %xbuf_key, %xbuf_max) : (i32, buffer, i64)
-      func.call @parameter(%v37, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
-      view.store %v37, %l37v_view[%i] : i32, view<[%count]xi32>
 
       %v38 = func.call @stage(%l38v_root, %tag) : (buffer, i64) -> (i32)
       func.call @config_i64(%v38, %pool_key, %pool) : (i32, buffer, i64)
@@ -439,7 +460,9 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
       func.call @parameter(%est, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
       view.store %est, %enc_view[%i] : i32, view<[%count]xi32>
     }
-    %rdec_root = global.load @replay_dec_root : buffer
+    %rdec_root_base = global.load @replay_dec_root : buffer
+    %rdec_root_r38 = global.load @replay_dec_res38_root : buffer
+    %rdec_root = scf.select %drafting_early, %rdec_root_base, %rdec_root_r38 : buffer
     %rd_key = global.load @replay_draft_key : buffer
     %rdst = func.call @stage(%rdec_root, %c0_i64) : (buffer, i64) -> (i32)
     func.call @config_i64(%rdst, %ctx_key, %context) : (i32, buffer, i64)
@@ -467,20 +490,18 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     %l37r_root = global.load @l37_post_rep_root : buffer
     %l38r_root = global.load @l38_post_rep_root : buffer
     %l39r_root = global.load @l39_post_rep_root : buffer
-    %r37 = func.call @stage(%l37r_root, %c0_i64) : (buffer, i64) -> (i32)
-    func.call @config_i64(%r37, %pool_key, %pool) : (i32, buffer, i64)
-    func.call @config_i64(%r37, %tok_key, %c144_i64) : (i32, buffer, i64)
-    func.call @config_i64(%r37, %sp_key, %c1_i64) : (i32, buffer, i64)
-    func.call @config_i64(%r37, %rd_key, %drafting64) : (i32, buffer, i64)
-    func.call @config_i64(%r37, %xbuf_key, %xbuf_max) : (i32, buffer, i64)
-    func.call @parameter(%r37, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
-    %r38 = func.call @stage(%l38r_root, %c0_i64) : (buffer, i64) -> (i32)
-    func.call @config_i64(%r38, %pool_key, %pool) : (i32, buffer, i64)
-    func.call @config_i64(%r38, %tok_key, %c144_i64) : (i32, buffer, i64)
-    func.call @config_i64(%r38, %sp_key, %c1_i64) : (i32, buffer, i64)
-    func.call @config_i64(%r38, %rd_key, %drafting64) : (i32, buffer, i64)
-    func.call @config_i64(%r38, %xbuf_key, %xbuf_max) : (i32, buffer, i64)
-    func.call @parameter(%r38, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+    %r38 = scf.if %drafting_early -> (i32) {
+      %r38_in = func.call @stage(%l38r_root, %c0_i64) : (buffer, i64) -> (i32)
+      func.call @config_i64(%r38_in, %pool_key, %pool) : (i32, buffer, i64)
+      func.call @config_i64(%r38_in, %tok_key, %c144_i64) : (i32, buffer, i64)
+      func.call @config_i64(%r38_in, %sp_key, %c1_i64) : (i32, buffer, i64)
+      func.call @config_i64(%r38_in, %rd_key, %drafting64) : (i32, buffer, i64)
+      func.call @config_i64(%r38_in, %xbuf_key, %xbuf_max) : (i32, buffer, i64)
+      func.call @parameter(%r38_in, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      scf.yield %r38_in : i32
+    } else {
+      scf.yield %c0_i32 : i32
+    }
     %r39 = func.call @stage(%l39r_root, %c0_i64) : (buffer, i64) -> (i32)
     func.call @config_i64(%r39, %tok_key, %c144_i64) : (i32, buffer, i64)
     func.call @config_i64(%r39, %sp_key, %c1_i64) : (i32, buffer, i64)
@@ -489,7 +510,6 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     func.call @parameter(%r39, %c0_i32, %c0_i32, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
     view.store %er144, %sfix[3] : i32, view<9xi32>
     view.store %er1, %sfix[4] : i32, view<9xi32>
-    view.store %r37, %sfix[5] : i32, view<9xi32>
     view.store %r38, %sfix[6] : i32, view<9xi32>
     view.store %r39, %sfix[7] : i32, view<9xi32>
 

@@ -50,7 +50,8 @@
             "source"
           ],
           "config": {
-            "llm.card": true
+            "llm.card": true,
+            "llm.logits": false
           },
           "parameters": {
             "model": {
@@ -115,7 +116,7 @@
         "max_tokens": 8192,
         "prefix_cache_capacity": 2,
         "session_cache_capacity": 0,
-        "draft_depth": 3
+        "draft_depth": 5
       }
     }
   }

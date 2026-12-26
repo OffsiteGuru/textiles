@@ -10,9 +10,9 @@ on AMD Strix Halo (`gfx1151`, Radeon 8060S, 128 GiB unified RAM), consuming the 
   - **Layers `14..39` routed MoE (`384` experts, top-6):** **VQ12** (`4096×8` shared F16 codebook + 12-bit packed indices + F16 row gains, `ds41_vq12_{gate_up,down}_{dec,mt,wmma*}`).
   - **Attention (`64` Q heads, `head_dim=512`, Q-LoRA `1280`, 8-group Out-A/B `1024`, sliding window `128`, C2/C1 compressed KV in FP4-E4M3, 32-head top-512 DSA indexer in FP4-E8M0 + layer-20 top-2048×8 candidate blocks, sinks, forward + inverse YaRN RoPE), shared MoE, embedding, and LM head:** **Q4_K** (`ds41_gemv_q4k*`, `ds41_gemm_q4k_wmma*`, `ds41_embed_q4k_hc4`).
   - **Router:** wave32 `sqrtsoftplus` + bias (`ds41_router_sqrtsoftplus`, scale `1.5`).
-  - **Prefill & decode optimizations:** Wave32 WMMA (`f16`/`bf16`), compact routed MoE buckets, Split-13 VQ13 unpack, multi-token decode/verify kernels (`T <= 4`), and Bounded Decoder Replay for chunked prefill up to `prefill_capacity=2048`.
-- **DSpark / MTP drafter (`draft_depth=3`, 3 towers, 5-token draft block, noise token `128799`, `128` experts top-3):**
-  - **Q4_K** attention, shared MoE, and `main_proj` (converted from upstream `FP8_32X32` GGUF tensors by `packing/pack_v41.py`), **VQ12** routed MoE, non-causal raw-KV attention, rank-256 Markov bigram chain + `5376`-dim confidence head.
+  - **Prefill & decode optimizations:** Wave32 WMMA (`f16`/`bf16`), compact routed MoE buckets, Split-13 VQ13 unpack, persistent `p40` multi-token VQ13/VQ12 MoE kernels (on-the-fly 1-by-1 index unpacking and 32-lane row streaming), zero-`lds_w` preloaded `Q4_K` WMMA16 (`ds41_gemm_q4k_wmma16`, `ds41_q4k_sh_gu_swiglu_wmma16_pl`) across `T=2..16`, interleaved dynamic-K BF16 router (`ds41_gemv_bf16_mt8`), optional `llm.logits` readback (`false` by default), and Bounded Decoder Replay for chunked prefill up to `prefill_capacity=2048`.
+- **DSpark / MTP drafter (`draft_depth=5`, 3 towers, 5-token draft block, noise token `128799`, `128` experts top-3):**
+  - **Q4_K** attention, shared MoE, and `main_proj` (converted from upstream `FP8_32X32` GGUF tensors by `packing/pack_v41.py`), **VQ12** routed MoE, non-causal raw-KV attention, rank-256 Markov bigram chain + `5376`-dim confidence head, GPU-native confidence-gated dynamic draft pruning (`best_k` in `0..5` per span with lossless early-exit tail Markov), exact 6-gram carry-ring fast path, adaptive concurrency caps (`C2 <= 3`, `C4 = 0`), and opt-in draft vocabulary shortlist (`config.def @llm.draft_vocab_shortlist = false : i1`, default full 129,280 vocabulary).
 - **Disk-backed Engram (layers `1` & `14`):**
   - On-demand file-indirect reads (`experimental.hal.file.read_indirect`) from `parameter/engram_1.safetensors` and `parameter/engram_14.safetensors` (`2 × 94.4 GiB` on disk, **not** loaded resident in RAM), 2-way overlapped `stage_rows_pair` I/O, **Q4_K** `engram_wkv` (converted from upstream `FP8_32X32` by `packing/pack_v41.py`), and RMS-normalized Q/K gated residual add.
 - **Official DeepSeek-V4.1-Flash chat & DSML protocol (`program/control.loom`):**
@@ -20,20 +20,20 @@ on AMD Strix Halo (`gfx1151`, Radeon 8060S, 128 GiB unified RAM), consuming the 
 
 ## Memory & Runtime Notes
 
-- **Resident GPU weights (`105.44 GB` / `98.20 GiB`):** `105,436,349,064` bytes across `io`, `dense`, `routed_1mad13_{00_06,07_13}`, `routed_vq12_{14_26,27_39}` (layers `14..36`), and `mtp` (`102.42 GB` without `mtp`), leaving **`4.56 GB`** of elastic headroom inside stock `halogen-flash-server:0.24.2`'s default `110,000,000,000`-byte (`102.45 GiB`) `--memory_bytes` pool — **no launcher wrapper or memory override required**.
+- **Resident GPU weights (`107.98 GB` with `mtp` / `107.52 GB` at `d=0`):** fits inside stock `halogen-flash-server:0.24.2`'s default `110,000,000,000`-byte (`102.45 GiB`) `--memory_bytes` pool — **no launcher wrapper or memory override required**.
 - **On-demand streamed tensors:**
-  - `blk.{37,38,39}.moe.{gate,up,down}.indices` (`7.644 GB`) are read on demand per active expert (<=64-expert micro-batches) via 3-way concurrent `experimental.hal.file.read_indirect` into reusable `host_storage` staging buffers (`3 × 141.6 MB`).
+  - `blk.{38,39}.moe.{gate,up,down}.indices` (`5.096 GB`, or `blk.39` only `2.548 GB` at `d=0`) are read on demand per active expert (<=64-expert micro-batches) via 3-way concurrent `experimental.hal.file.read_indirect` into reusable `host_storage` staging buffers (`3 × 141.6 MB`).
   - The two `94.4 GiB` Engram tables (`blk.{1,14}.engram_rows`) stay disk-backed via 2-way concurrent `read_indirect`.
-- **Default preset (`chat`):** `rows=4`, `max_sessions=4`, `context_capacity=65536`, `prefill_capacity=2048`, `prefix_cache_capacity=2`, `draft_depth=3`. Also verified with `HALOGEN_KV_SLOTS=2`.
+- **Default preset (`chat`):** `rows=4`, `max_sessions=4`, `context_capacity=65536`, `prefill_capacity=2048`, `prefix_cache_capacity=2`, `draft_depth=5`. Also verified with `HALOGEN_KV_SLOTS=2`.
 - **Package-native mode:** Omit `tokenizer_config.json` from the served checkpoint directory (keep `tokenizer.json` from this folder) so `halogen-flash-server` delegates chat, reasoning, and DSML tool formatting to `program/control.loom`.
 
 ## Measured Performance (`gfx1151`, 128 GiB, stock `halogen-flash-server:0.24.2`)
 
 | Context / Workload | Preset | Prefill | Decode | Notes |
 |---|---|---:|---:|---|
-| Short (prose / code / math) | `d=0, p2048` | — | **22.48–22.56 tok/s** (avg **22.52 tok/s**) | Stock `110 GB` pool, streamed L37–39 |
-| 12.8K (12,761 tok) | `d=0, p2048` | **1,117.8 tok/s** (11.42 s end-to-end) | — | NIAH PASS (`NEBULA-8842`) |
-| DSpark `d=3` (prose / code / math) | `d=3, p2048` | — | **23.26–36.12 tok/s** (avg **30.36 tok/s**) | Stock `110 GB` pool, sampling + prefix/disk cache + DSML tools PASS |
+| Short (`C1`, 6 prompts) | `d=0, p2048` | — | **25.97–26.10 tok/s** (avg **26.03 tok/s**) | Stock `110 GB` pool, `L0..L38` resident (`C2=37.31`, `C4=53.21 tok/s`, `ΔPPL=+0.00%`, `100%` Top-1/Top-5) |
+| 9.8K / 19.5K | `d=5, p2048` | **1,161.3 / 1,191.3 tok/s** | — | End-to-end wall time (`9.8K` RAM replay `0.71s`, exact parity) |
+| DSpark `d=5` (`C1`, 6 prompts) | `d=5, p2048` | — | **26.94–43.76 tok/s** (avg **34.28 tok/s**) | Full 129,280 vocab (`med 72.7 ms/ep`, `C2=44.88`, `C4=51.30 tok/s`) |
 
 ## Weight Preparation
 
