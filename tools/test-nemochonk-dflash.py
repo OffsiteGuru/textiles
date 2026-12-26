@@ -27,6 +27,8 @@ def check_package(tmp):
     assert list(variants) == ["stock", "abliterated"]
     assert launch(NEMO, tmp)[-1].endswith(HALOGEN_02311_DIGEST)
     assert launch(NEMO, tmp, dflash=True)[-1].endswith(HALOGEN_0242_DIGEST)
+    cmd8 = launch(NEMO, tmp, slots=8)
+    assert "HALOGEN_KV_SLOTS=8" in cmd8 and cmd8[-1].endswith(HALOGEN_0242_DIGEST)
     base = (SOURCE / "program/llm.loom").read_text()
     assert '"dflash.' not in base
     assert not (SOURCE / "draft").exists()
@@ -119,13 +121,13 @@ def check_install(tmp):
         assert checkpoint == tmp / "local.safetensors"
         card["model"]["name"] += " + adaptive DFlash2"
 
-    for variant, suffix, origin_key in (
-        (None, "-dflash", "prepared"),
-        ("abliterated", "-abliterated-dflash", "prepared_abliterated"),
+    for variant, suffix, origin_key, slots in (
+        (None, "-dflash", "prepared", None),
+        ("abliterated", "-abliterated-dflash", "prepared_abliterated", 8),
     ):
         args = SimpleNamespace(
             dest=tmp / "models", variant=variant, weights=None, dflash=True,
-            dflash_checkpoint=tmp / "local.safetensors", cache_dir=None, run=False,
+            dflash_checkpoint=tmp / "local.safetensors", cache_dir=None, slots=slots, run=False,
         )
         with (
             patch("install.subprocess.run", side_effect=stage) as calls,
@@ -140,7 +142,9 @@ def check_install(tmp):
         assert pack.call_count == 1 and card["model"]["name"].endswith(" + adaptive DFlash2")
         download = calls.call_args.args[0]
         assert download[2] == pin["repository"] and download[-3] == pin["revision"]
-        assert HALOGEN_0242_DIGEST in (dst / "run.sh").read_text()
+        runner = (dst / "run.sh").read_text()
+        assert HALOGEN_0242_DIGEST in runner
+        assert f"HALOGEN_KV_SLOTS={slots or 4}" in runner
 
 
 def check_pack(tmp):

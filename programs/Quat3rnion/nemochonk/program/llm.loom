@@ -56766,7 +56766,7 @@ kernel.def export("map_tokens_4096") @map_tokens_4096() {
       %tm = buffer.view %tmeta_out[%o0] : buffer -> view<6xi32>
       %z32 = scalar.constant 0 : i32
       %tot = scf.for %si = [%c0 to %sc step %c1](%acc = %z32 : i32) -> (i32) {
-        %sib = index.assume %si [range(%si, 0, 3)] : index
+        %sib = index.assume %si [range(%si, 0, 7)] : index
         %lv = view.load %recs[%sib, 0] : view<8x9xi32> -> i32
         %na = scalar.addi %acc, %lv : i32
         scf.yield %na : i32
@@ -111174,11 +111174,11 @@ kernel.def export("dsa256_score_m") @dsa256_score_m() {
     %row_wg_raw = view.load %rt[%p_tok] : view<256xi32> -> i32
     %neg1_r = scalar.constant -1 : i32
     %z32_r = scalar.constant 0 : i32
-    %c4_32_r = scalar.constant 4 : i32
+    %c8_32_r = scalar.constant 8 : i32
     %has_pos_all = scalar.cmpi sge, %pos_wg_raw, %cut : i32
     %has_row_all = scalar.cmpi sge, %row_wg_raw, %z32_r : i32
     %act_all = scalar.andi %has_pos_all, %has_row_all : i1
-    %r_for_min = scf.select %act_all, %row_wg_raw, %c4_32_r : i32
+    %r_for_min = scf.select %act_all, %row_wg_raw, %c8_32_r : i32
     %r_for_max = scf.select %act_all, %row_wg_raw, %neg1_r : i32
     %rmin32 = kernel.workgroup.reduce<minsi> %r_for_min : i32
     %rmax32 = kernel.workgroup.reduce<maxsi> %r_for_max : i32
@@ -111212,9 +111212,9 @@ kernel.def export("dsa256_score_m") @dsa256_score_m() {
       %sc_st1 = scalar.minsi %sc_st0, %sc_cap : i32
       %sc_st_b = scalar.assume %sc_st1 [range(%sc_st1, 64, 1048576)] : i32
       %sc_stride = index.cast %sc_st_b : i32 to index
-      %rmin_b = scalar.assume %rmin32 [range(%rmin32, 0, 3)] : i32
+      %rmin_b = scalar.assume %rmin32 [range(%rmin32, 0, 7)] : i32
       %rmin_i = index.cast %rmin_b : i32 to index
-      %rmax_b = scalar.assume %rmax32 [range(%rmax32, 0, 3)] : i32
+      %rmax_b = scalar.assume %rmax32 [range(%rmax32, 0, 7)] : i32
       %rmax_i = index.cast %rmax_b : i32 to index
       %rend_i = index.add %rmax_i, %c1_r : index
       %sh5_lp = scalar.constant 5 : i32
@@ -111322,7 +111322,7 @@ kernel.def export("dsa256_score_m") @dsa256_score_m() {
       %seed = vector.splatf 0.0 : vector<8xf32>
       %init = vector.fragment<init> %seed shape [%c16, %c16] : vector<8xf32>
       scf.for %r_cand = [%rmin_i to %rend_i step %c1_r] {
-        %rc_b = index.assume %r_cand [range(%r_cand, 0, 3)] : index
+        %rc_b = index.assume %r_cand [range(%r_cand, 0, 7)] : index
         %rc32 = index.cast %rc_b : index to i32
         %is_rc = scalar.cmpi eq, %row_wg_raw, %rc32 : i32
         %pos_wg = scf.select %is_rc, %pos_wg_raw, %neg1_r : i32
@@ -111750,11 +111750,11 @@ kernel.def export("dsa512_score_m") @dsa512_score_m() {
     %row_wg_raw = view.load %rt[%tid] : view<512xi32> -> i32
     %neg1_r = scalar.constant -1 : i32
     %z32_r = scalar.constant 0 : i32
-    %c4_32_r = scalar.constant 4 : i32
+    %c8_32_r = scalar.constant 8 : i32
     %has_pos_all = scalar.cmpi sge, %pos_wg_raw, %cut : i32
     %has_row_all = scalar.cmpi sge, %row_wg_raw, %z32_r : i32
     %act_all = scalar.andi %has_pos_all, %has_row_all : i1
-    %r_for_min = scf.select %act_all, %row_wg_raw, %c4_32_r : i32
+    %r_for_min = scf.select %act_all, %row_wg_raw, %c8_32_r : i32
     %r_for_max = scf.select %act_all, %row_wg_raw, %neg1_r : i32
     %rmin32 = kernel.workgroup.reduce<minsi> %r_for_min : i32
     %rmax32 = kernel.workgroup.reduce<maxsi> %r_for_max : i32
@@ -111784,9 +111784,9 @@ kernel.def export("dsa512_score_m") @dsa512_score_m() {
       %sc_st1 = scalar.minsi %sc_st0, %sc_cap : i32
       %sc_st_b = scalar.assume %sc_st1 [range(%sc_st1, 64, 524288)] : i32
       %sc_stride = index.cast %sc_st_b : i32 to index
-      %rmin_b = scalar.assume %rmin32 [range(%rmin32, 0, 3)] : i32
+      %rmin_b = scalar.assume %rmin32 [range(%rmin32, 0, 7)] : i32
       %rmin_i = index.cast %rmin_b : i32 to index
-      %rmax_b = scalar.assume %rmax32 [range(%rmax32, 0, 3)] : i32
+      %rmax_b = scalar.assume %rmax32 [range(%rmax32, 0, 7)] : i32
       %rmax_i = index.cast %rmax_b : i32 to index
       %rend_i = index.add %rmax_i, %c1_r : index
       %sh5_lp = scalar.constant 5 : i32
@@ -111819,7 +111819,7 @@ kernel.def export("dsa512_score_m") @dsa512_score_m() {
       %seed = vector.splatf 0.0 : vector<8xf32>
       %init = vector.fragment<init> %seed shape [%c16, %c16] : vector<8xf32>
       scf.for %r_cand = [%rmin_i to %rend_i step %c1_r] {
-        %rc_b = index.assume %r_cand [range(%r_cand, 0, 3)] : index
+        %rc_b = index.assume %r_cand [range(%r_cand, 0, 7)] : index
         %rc32 = index.cast %rc_b : index to i32
         %is_rc = scalar.cmpi eq, %row_wg_raw, %rc32 : i32
         %pos_wg = scf.select %is_rc, %pos_wg_raw, %neg1_r : i32

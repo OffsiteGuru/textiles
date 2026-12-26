@@ -2703,7 +2703,7 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
   %mx_gt4 = index.cmp ugt, %spans, %mx_i4 : index
   %mx_lim = scf.select %mx_gt4, %mx_c16, %mx_c8 : i32
   %mx_sp_w = scf.select %mx_is2, %mx_c4, %mx_c2 : i32
-  %mx_hs, %mx_hn, %mx_live = scf.for %mx_s = [%c0 to %spans step %c1](%hs = %mx_f0 : i1, %hn = %mx_f0 : i1, %lv = %c0_i32 : i32) -> (i1, i1, i32) {
+  %mx_hs, %mx_hn, %mx_live, %mx_gt8 = scf.for %mx_s = [%c0 to %spans step %c1](%hs = %mx_f0 : i1, %hn = %mx_f0 : i1, %lv = %c0_i32 : i32, %gt8 = %mx_f0 : i1) -> (i1, i1, i32, i1) {
     %mx_sr = index.assume %mx_s [lt(%mx_s, %plan_extent)] : index
     %mx_ln = view.load %requests[%mx_sr, 0] : view<[%plan_extent]x9xi32> -> i32
     %mx_cr = view.load %requests[%mx_sr, 7] : view<[%plan_extent]x9xi32> -> i32
@@ -2713,11 +2713,15 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
     %nhn = scalar.ori %hn, %mx_ns : i1
     %add_lv = scf.select %mx_sp, %mx_sp_w, %mx_ln : i32
     %nlv = scalar.addi %lv, %add_lv : i32
-    scf.yield %nhs, %nhn, %nlv : i1, i1, i32
+    %mx_lgt8 = scalar.cmpi sgt, %mx_ln, %mx_c8 : i32
+    %mx_pgt8 = scalar.andi %mx_ns, %mx_lgt8 : i1
+    %ngt8 = scalar.ori %gt8, %mx_pgt8 : i1
+    scf.yield %nhs, %nhn, %nlv, %ngt8 : i1, i1, i32, i1
   }
   %mx_both = scalar.andi %mx_hs, %mx_hn : i1
   %mx_ovf = scalar.cmpi sgt, %mx_live, %mx_lim : i32
-  %mx_need = scalar.andi %mx_both, %mx_ovf : i1
+  %mx_bad = scalar.ori %mx_ovf, %mx_gt8 : i1
+  %mx_need = scalar.andi %mx_both, %mx_bad : i1
   %mx_flag = scalar.extui %mx_need : i1 to i32
   %mx_at = index.constant 1680 : offset
   %mx_v = buffer.view %control_state[%mx_at] : buffer -> view<2xi32>

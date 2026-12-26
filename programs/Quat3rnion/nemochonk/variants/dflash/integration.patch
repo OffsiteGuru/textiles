@@ -33,7 +33,7 @@ diff --git a/program/control.loom b/program/control.loom
      view.store %cursor, %device[%s, 4] : i32, view<[%spans]x9xi32>
      view.store %device_flags, %device[%s, 6] : i32, view<[%spans]x9xi32>
      %next = scalar.addi %cursor, %length : i32
-@@ -2806,7 +2822,7 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
+@@ -2810,7 +2826,7 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
      %last = scalar.subi %levels, %c1 : i32
      %chosen = scalar.minui %level, %last : i32
      %pstage = scalar.addi %propose_first, %chosen : i32
