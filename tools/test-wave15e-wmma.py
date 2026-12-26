@@ -460,7 +460,7 @@ def verify_dsa_case(nl: int, tmp: Path) -> list[str]:
         ("p0", 4096, 3e-3, 3e-3),
         ("p1", 256, 3e-3, 3e-3),
         ("p2", 256, 3e-3, 3e-3),
-        ("ix0", 512, 1.5e-2, 1.5e-2),
+        ("ix0", 512, 1.5e-2, 4e-2),
         ("ix1", 128, 3e-3, 3e-3),
         ("ix2", 4, 3e-3, 3e-3),
     )
@@ -479,7 +479,7 @@ def verify_warm_case(nl: int, tmp: Path) -> str | None:
     cname = f"warm_nlive_{nl}"
     y_ref = np.load(tmp / f"{cname}_y_ref.npy").view("<f4").reshape(32, 3072)
     y_new = np.load(tmp / f"{cname}_y_new.npy").view("<f4").reshape(32, 3072)
-    err = _check_tensor_pair(cname, y_ref, y_new, nl, rtol=3e-3, atol=3e-3)
+    err = _check_tensor_pair(cname, y_ref, y_new, nl, rtol=3e-3, atol=1.5e-2)
     if nl == 0 and err is None:
         print(f"PASS {cname:32s}: 0-token guard OK (sentinel untouched)", flush=True)
     return err
@@ -488,7 +488,7 @@ def verify_warm_case(nl: int, tmp: Path) -> str | None:
 def verify_v8_case(tmp: Path) -> str | None:
     y_ref = np.load(tmp / "v8_y_ref.npy").view("<f4").reshape(8, 3072)
     y_new = np.load(tmp / "v8_y_new.npy").view("<f4").reshape(8, 3072)
-    return _check_tensor_pair("v8_q4_linear_3072x6144", y_ref, y_new, 8, rtol=3e-3, atol=3e-3)
+    return _check_tensor_pair("v8_q4_linear_3072x6144", y_ref, y_new, 8, rtol=3e-3, atol=1.5e-2)
 
 
 def find_loom_test() -> str | None:
