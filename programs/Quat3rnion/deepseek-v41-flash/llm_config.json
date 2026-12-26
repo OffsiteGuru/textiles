@@ -7,9 +7,9 @@
     "terminal": "<\uff5cend\u2581of\u2581sentence\uff5c>",
     "bos": "<\uff5cbegin\u2581of\u2581sentence\uff5c>",
     "thinking": "toggle",
-    "think_open": "<\uff5cDSML\uff5cthink>",
-    "think_close": "</\uff5cDSML\uff5cthink>",
-    "think_end": "</\uff5cDSML\uff5cthink>",
+    "think_open": "<think>",
+    "think_close": "</think>",
+    "think_end": "</think>",
     "reasoning_efforts": [
       "low",
       "high",

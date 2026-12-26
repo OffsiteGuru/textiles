@@ -647,10 +647,14 @@ def pack_gguf_to_loom(gguf_path: Path, out_dir: Path, engram_source: Optional[Pa
                     layer = int(name.split(".")[1])
                     if layer < 14:
                         dst = "routed_1mad13_00_06.safetensors" if layer < 7 else "routed_1mad13_07_13.safetensors"
-                        if raw[:4] == b"DQVL":
-                            shard(dst).update(unpack_vq13_i8_blob(raw, layer))
-                        else:
-                            shard(dst).update(unpack_trellis_blob(raw, layer))
+                        if raw[:4] != b"DQVL":
+                            raise ValueError(
+                                f"Layer {layer} tensor {name} has magic {raw[:4]!r}, expected b'DQVL' "
+                                "(VQ13 container from Baekpica/DeepSeek-V4.1-Flash-1214-VQ-GGUF "
+                                "vq8sh14-q4k-mtpnative). Trellis DQTL blobs are not consumed by the "
+                                "shipped VQ13-INT8 Loom kernels."
+                            )
+                        shard(dst).update(unpack_vq13_i8_blob(raw, layer))
                     else:
                         dst = "routed_vq12_14_26.safetensors" if layer < 27 else "routed_vq12_27_39.safetensors"
                         shard(dst).update(unpack_vq12_blob(raw, f"blk.{layer}.moe", N_EXPERTS))

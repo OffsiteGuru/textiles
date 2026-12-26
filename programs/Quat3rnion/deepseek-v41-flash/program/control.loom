@@ -18,6 +18,8 @@ func.decl import("runner", "join") @join_reads(%ready: ptr<@HalFence>)
 func.decl import("storage", "buffer") @request_buffer(%ordinal: i32) -> (ref<@HalBuffer>)
 func.decl import("parameters", "file") @table_file(%source: i32, %key: buffer) -> (ref<@HalFile>, i64, i64)
 func.decl import("experimental.hal.file", "read_indirect") @read_rows(%files: view<1xptr<@HalFile>> {access = read}, %source_windows: view<2xi64> {access = read}, %buffers: view<1xptr<@HalBuffer>> {access = read}, %target_windows: view<2xi64> {access = read}, %wait: ptr<@HalFence>, %records: ptr<@HalBuffer>, %start: i64, %length: i64, %count: ptr<@HalBuffer>, %count_at: i64) -> (ref<@HalFence>)
+func.decl import("runner") @execute_3(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>) -> (i64)
+func.decl import("runner") @execute_4(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>) -> (i64)
 func.decl import("runner") @execute_5(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>, %b4: ptr<@HalBuffer>) -> (i64)
 func.decl import("runner") @execute_6(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>, %b4: ptr<@HalBuffer>, %b5: ptr<@HalBuffer>) -> (i64)
 func.decl import("runner") @execute_7(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>, %b4: ptr<@HalBuffer>, %b5: ptr<@HalBuffer>, %b6: ptr<@HalBuffer>) -> (i64)
@@ -427,6 +429,120 @@ func.def @stage_rows_pair(%source: i32, %key1: buffer, %key2: buffer, %target: p
   func.return
 }
 
+// 3-way concurrent indirect file reads for streamed L37..39 VQ12 MoE indices (gate/up/down).
+func.def @stage_moe_triple(%source: i32, %key_g: buffer, %key_u: buffer, %key_d: buffer, %dst_g: ptr<@HalBuffer>, %dst_u: ptr<@HalBuffer>, %dst_d: ptr<@HalBuffer>, %requests: ptr<@HalBuffer>, %wait: ptr<@HalFence>) {
+  %fg, %og, %lg = func.call @table_file(%source, %key_g) : (i32, buffer) -> (ref<@HalFile>, i64, i64)
+  %fu, %ou, %lu = func.call @table_file(%source, %key_u) : (i32, buffer) -> (ref<@HalFile>, i64, i64)
+  %fd, %od, %ld = func.call @table_file(%source, %key_d) : (i32, buffer) -> (ref<@HalFile>, i64, i64)
+  %hg = ref.borrow %fg : ref<@HalFile> -> ptr<@HalFile>
+  %hu = ref.borrow %fu : ref<@HalFile> -> ptr<@HalFile>
+  %hd = ref.borrow %fd : ref<@HalFile> -> ptr<@HalFile>
+  %files_g = view.alloca<private> : view<1xptr<@HalFile>>
+  %in_g = view.alloca<private> : view<2xi64>
+  %buf_g = view.alloca<private> : view<1xptr<@HalBuffer>>
+  %files_u = view.alloca<private> : view<1xptr<@HalFile>>
+  %in_u = view.alloca<private> : view<2xi64>
+  %buf_u = view.alloca<private> : view<1xptr<@HalBuffer>>
+  %files_d = view.alloca<private> : view<1xptr<@HalFile>>
+  %in_d = view.alloca<private> : view<2xi64>
+  %buf_d = view.alloca<private> : view<1xptr<@HalBuffer>>
+  %output = view.alloca<private> : view<2xi64>
+  %zero = scalar.constant 0 : i64
+  %rest = scalar.constant -1 : i64
+  %b0 = scalar.constant 0 : i64
+  %s0 = scalar.constant 64 : i64
+  %b1 = scalar.constant 4160 : i64
+  %s1 = scalar.constant 4224 : i64
+  %b2 = scalar.constant 8320 : i64
+  %s2 = scalar.constant 8384 : i64
+  %bytes = scalar.constant 4096 : i64
+  view.store %hg, %files_g[0] : ptr<@HalFile>, view<1xptr<@HalFile>>
+  view.store %og, %in_g[0] : i64, view<2xi64>
+  view.store %lg, %in_g[1] : i64, view<2xi64>
+  view.store %dst_g, %buf_g[0] : ptr<@HalBuffer>, view<1xptr<@HalBuffer>>
+  view.store %hu, %files_u[0] : ptr<@HalFile>, view<1xptr<@HalFile>>
+  view.store %ou, %in_u[0] : i64, view<2xi64>
+  view.store %lu, %in_u[1] : i64, view<2xi64>
+  view.store %dst_u, %buf_u[0] : ptr<@HalBuffer>, view<1xptr<@HalBuffer>>
+  view.store %hd, %files_d[0] : ptr<@HalFile>, view<1xptr<@HalFile>>
+  view.store %od, %in_d[0] : i64, view<2xi64>
+  view.store %ld, %in_d[1] : i64, view<2xi64>
+  view.store %dst_d, %buf_d[0] : ptr<@HalBuffer>, view<1xptr<@HalBuffer>>
+  view.store %zero, %output[0] : i64, view<2xi64>
+  view.store %rest, %output[1] : i64, view<2xi64>
+  %dg = func.call @read_rows(%files_g, %in_g, %buf_g, %output, %wait, %requests, %s0, %bytes, %requests, %b0) : (view<1xptr<@HalFile>>, view<2xi64>, view<1xptr<@HalBuffer>>, view<2xi64>, ptr<@HalFence>, ptr<@HalBuffer>, i64, i64, ptr<@HalBuffer>, i64) -> (ref<@HalFence>)
+  %du = func.call @read_rows(%files_u, %in_u, %buf_u, %output, %wait, %requests, %s1, %bytes, %requests, %b1) : (view<1xptr<@HalFile>>, view<2xi64>, view<1xptr<@HalBuffer>>, view<2xi64>, ptr<@HalFence>, ptr<@HalBuffer>, i64, i64, ptr<@HalBuffer>, i64) -> (ref<@HalFence>)
+  %dd = func.call @read_rows(%files_d, %in_d, %buf_d, %output, %wait, %requests, %s2, %bytes, %requests, %b2) : (view<1xptr<@HalFile>>, view<2xi64>, view<1xptr<@HalBuffer>>, view<2xi64>, ptr<@HalFence>, ptr<@HalBuffer>, i64, i64, ptr<@HalBuffer>, i64) -> (ref<@HalFence>)
+  %rg = ref.borrow %dg : ref<@HalFence> -> ptr<@HalFence>
+  %ru = ref.borrow %du : ref<@HalFence> -> ptr<@HalFence>
+  %rd = ref.borrow %dd : ref<@HalFence> -> ptr<@HalFence>
+  func.call @join_reads(%rg) : (ptr<@HalFence>)
+  func.call @join_reads(%ru) : (ptr<@HalFence>)
+  func.call @join_reads(%rd) : (ptr<@HalFence>)
+  ref.release %dg : ref<@HalFence>
+  ref.release %du : ref<@HalFence>
+  ref.release %dd : ref<@HalFence>
+  ref.release %fg : ref<@HalFile>
+  ref.release %fu : ref<@HalFile>
+  ref.release %fd : ref<@HalFile>
+  func.return
+}
+
+// Run 1..6 micro-batched chunks (<=64 unique experts each) for a streamed L37..39 VQ12 MoE layer.
+func.def @run_streamed_moe(%source: i32, %plan_st: i32, %exec_st: i32, %n_chunks: i32, %key_g: buffer, %key_u: buffer, %key_d: buffer, %xbuf: ptr<@HalBuffer>, %moe_req: ptr<@HalBuffer>, %moe_meta: ptr<@HalBuffer>, %moe_gi: ptr<@HalBuffer>, %moe_ui: ptr<@HalBuffer>, %moe_di: ptr<@HalBuffer>) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %nc_b = scalar.assume %n_chunks [range(%n_chunks, 1, 6)] : i32
+  %nc = index.cast %nc_b : i32 to index
+  scf.for %ch = [%c0 to %nc step %c1] {
+    %pw = func.call @execute_3(%plan_st, %xbuf, %moe_req, %moe_meta) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    %pf = func.call @fence(%pw) : (i64) -> (ref<@HalFence>)
+    %wt = ref.borrow %pf : ref<@HalFence> -> ptr<@HalFence>
+    func.call @stage_moe_triple(%source, %key_g, %key_u, %key_d, %moe_gi, %moe_ui, %moe_di, %moe_req, %wt) : (i32, buffer, buffer, buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalFence>)
+    ref.release %pf : ref<@HalFence>
+    %_ex = func.call @execute_5(%exec_st, %xbuf, %moe_meta, %moe_gi, %moe_ui, %moe_di) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+  }
+  func.return
+}
+
+// Run the full 4-part streamed replay decoder (L20..36+L37pre -> L37 MoE -> L38 -> L39 -> head).
+func.def @run_replay_dec(%control_state: buffer, %source: i32, %drafting: i1, %residual: ptr<@HalBuffer>, %metadata: ptr<@HalBuffer>, %origins: ptr<@HalBuffer>, %state: ptr<@HalBuffer>, %tokens: ptr<@HalBuffer>, %outputs: ptr<@HalBuffer>, %xbuf: ptr<@HalBuffer>, %moe_req: ptr<@HalBuffer>, %moe_meta: ptr<@HalBuffer>, %moe_gi: ptr<@HalBuffer>, %moe_ui: ptr<@HalBuffer>, %moe_di: ptr<@HalBuffer>) -> (i64) {
+  %rpair_off = index.constant 4232 : offset
+  %rpair_v = buffer.view %control_state[%rpair_off] : buffer -> view<2xi32>
+  %sfix_off = index.constant 4356 : offset
+  %sfix = buffer.view %control_state[%sfix_off] : buffer -> view<9xi32>
+  %rdst = view.load %rpair_v[0] : view<2xi32> -> i32
+  %p37 = view.load %sfix[0] : view<9xi32> -> i32
+  %p38 = view.load %sfix[1] : view<9xi32> -> i32
+  %p39 = view.load %sfix[2] : view<9xi32> -> i32
+  %er144 = view.load %sfix[3] : view<9xi32> -> i32
+  %er1 = view.load %sfix[4] : view<9xi32> -> i32
+  %r37 = view.load %sfix[5] : view<9xi32> -> i32
+  %r38 = view.load %sfix[6] : view<9xi32> -> i32
+  %r39 = view.load %sfix[7] : view<9xi32> -> i32
+  %c1_i32 = scalar.constant 1 : i32
+  %c6_i32 = scalar.constant 6 : i32
+  %k37g = buffer.constant utf8("blk.37.moe.gate.indices") : buffer
+  %k37u = buffer.constant utf8("blk.37.moe.up.indices") : buffer
+  %k37d = buffer.constant utf8("blk.37.moe.down.indices") : buffer
+  %k38g = buffer.constant utf8("blk.38.moe.gate.indices") : buffer
+  %k38u = buffer.constant utf8("blk.38.moe.up.indices") : buffer
+  %k38d = buffer.constant utf8("blk.38.moe.down.indices") : buffer
+  %k39g = buffer.constant utf8("blk.39.moe.gate.indices") : buffer
+  %k39u = buffer.constant utf8("blk.39.moe.up.indices") : buffer
+  %k39d = buffer.constant utf8("blk.39.moe.down.indices") : buffer
+  %_p0 = func.call @execute_6(%rdst, %residual, %metadata, %origins, %state, %tokens, %xbuf) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+  func.call @run_streamed_moe(%source, %p37, %er144, %c6_i32, %k37g, %k37u, %k37d, %xbuf, %moe_req, %moe_meta, %moe_gi, %moe_ui, %moe_di) : (i32, i32, i32, i32, buffer, buffer, buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>)
+  %_p1 = func.call @execute_5(%r37, %residual, %metadata, %origins, %state, %xbuf) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+  func.call @run_streamed_moe(%source, %p38, %er144, %c6_i32, %k38g, %k38u, %k38d, %xbuf, %moe_req, %moe_meta, %moe_gi, %moe_ui, %moe_di) : (i32, i32, i32, i32, buffer, buffer, buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>)
+  %_p2 = func.call @execute_5(%r38, %residual, %metadata, %origins, %state, %xbuf) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+  %er39 = scf.select %drafting, %er144, %er1 : i32
+  %nc39 = scf.select %drafting, %c6_i32, %c1_i32 : i32
+  func.call @run_streamed_moe(%source, %p39, %er39, %nc39, %k39g, %k39u, %k39d, %xbuf, %moe_req, %moe_meta, %moe_gi, %moe_ui, %moe_di) : (i32, i32, i32, i32, buffer, buffer, buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>)
+  %done = func.call @execute_4(%r39, %residual, %metadata, %outputs, %xbuf) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+  func.return %done : i64
+}
+
 // ---- Model identity & sampling options ----
 
 func.def public @model_name() -> (buffer) {
@@ -552,6 +668,15 @@ func.def public @bind_request(%state: buffer, %row: i32, %options: buffer) {
   %rel = index.scale %ri, %stride : index, offset -> offset
   %dst = index.add %base, %rel : offset
   buffer.copy %options[%o0], %state[%dst], %stride
+  // Mark row freshly bound so any nonzero restored/forked prefix triggers a dirty-replay check.
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %rpend_off = index.constant 4240 : offset
+  %rfresh_off = index.constant 4288 : offset
+  %rpend = buffer.view %state[%rpend_off] : buffer -> view<4xi32>
+  %rfresh = buffer.view %state[%rfresh_off] : buffer -> view<4xi32>
+  view.store %c0_i32, %rpend[%ri] : i32, view<4xi32>
+  view.store %c1_i32, %rfresh[%ri] : i32, view<4xi32>
   func.return
 }
 
@@ -1365,6 +1490,8 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
   %plv = buffer.view %plan[%o0] : buffer -> view<[%n_sp]x9xi32>
   %dev = buffer.view %metadata[%o16] : buffer -> view<[%n_sp]x9xi32>
   %c9 = index.constant 9 : index
+  %samp_base = index.constant 2048 : offset
+  %samp_stride = index.constant 32 : offset
   %total = scf.for %s = [%c0 to %n_sp step %c1](%cursor = %c0_i32 : i32) -> (i32) {
     %sb = index.assume %s [lt(%s, %n_sp)] : index
     scf.for %k = [%c0 to %c9 step %c1] unroll {
@@ -1373,6 +1500,7 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
       view.store %v, %dev[%sb, %kb] : i32, view<[%n_sp]x9xi32>
     }
     %len = view.load %plv[%sb, 0] : view<[%n_sp]x9xi32> -> i32
+    %row32 = view.load %plv[%sb, 3] : view<[%n_sp]x9xi32> -> i32
     %flags = view.load %plv[%sb, 6] : view<[%n_sp]x9xi32> -> i32
     %credit = view.load %plv[%sb, 7] : view<[%n_sp]x9xi32> -> i32
     %is_spec = scalar.cmpi ne, %credit, %c0_i32 : i32
@@ -1380,12 +1508,41 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
     %sp_bits = scalar.ori %cr_bits, %c4_i32 : i32
     %marked = scalar.ori %flags, %sp_bits : i32
     %dev_flags = scf.select %is_spec, %marked, %flags : i32
+    %rb = scalar.assume %row32 [range(%row32, 0, 3)] : i32
+    %ri = index.cast %rb : i32 to index
+    %srel = index.scale %ri, %samp_stride : index, offset -> offset
+    %sat = index.add %samp_base, %srel : offset
+    %srec = buffer.view %control_state[%sat] : buffer -> view<8xi32>
+    %temp = view.load %srec[0] : view<8xi32> -> i32
+    %topp = view.load %srec[1] : view<8xi32> -> i32
+    %topk = view.load %srec[2] : view<8xi32> -> i32
+    %seed = view.load %srec[3] : view<8xi32> -> i32
+    // Device copy carries sampling parameters in span fields 2, 5, 7, 8, packed cursor in 4,
+    // and speculative flag bit 2 (4) + output credit in bits 8..15 of field 6.
+    view.store %temp, %dev[%sb, 2] : i32, view<[%n_sp]x9xi32>
     view.store %cursor, %dev[%sb, 4] : i32, view<[%n_sp]x9xi32>
+    view.store %topp, %dev[%sb, 5] : i32, view<[%n_sp]x9xi32>
     view.store %dev_flags, %dev[%sb, 6] : i32, view<[%n_sp]x9xi32>
+    view.store %topk, %dev[%sb, 7] : i32, view<[%n_sp]x9xi32>
+    view.store %seed, %dev[%sb, 8] : i32, view<[%n_sp]x9xi32>
     %next_cur = scalar.addi %cursor, %len : i32
     scf.yield %next_cur : i32
   }
   view.store %total, %hdr[3] : i32, view<4xi32>
+  // Tight upper bound on 64-expert chunks needed for streamed L37..39 MoE: ceil(min(384, max(1, total)*6)/64)
+  %sfix_enc_off = index.constant 4356 : offset
+  %sfix_enc = buffer.view %control_state[%sfix_enc_off] : buffer -> view<9xi32>
+  %c1_nc = scalar.constant 1 : i32
+  %c6_nc = scalar.constant 6 : i32
+  %c63_nc = scalar.constant 63 : i32
+  %c64_nc = scalar.constant 64 : i32
+  %c384_nc = scalar.constant 384 : i32
+  %tot_p = scalar.maxsi %total, %c1_nc : i32
+  %max_e0 = scalar.muli %tot_p, %c6_nc : i32
+  %max_e = scalar.minsi %max_e0, %c384_nc : i32
+  %me_p63 = scalar.addi %max_e, %c63_nc : i32
+  %ep_nc = scalar.divui %me_p63, %c64_nc : i32
+  view.store %ep_nc, %sfix_enc[8] : i32, view<9xi32>
 
   %ic_b = scalar.assume %input_count [range(%input_count, 0, 4096)] : i32
   %ic64 = scalar.extui %ic_b : i32 to i64
@@ -1463,9 +1620,13 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
   %rctrl_off = index.constant 4272 : offset
   %rpend_off = index.constant 4240 : offset
   %rnext_off = index.constant 4256 : offset
+  %rfresh_off = index.constant 4288 : offset
+  %rlast_off = index.constant 4304 : offset
   %rctrl = buffer.view %control_state[%rctrl_off] : buffer -> view<4xi32>
   %rpend = buffer.view %control_state[%rpend_off] : buffer -> view<4xi32>
   %rnext = buffer.view %control_state[%rnext_off] : buffer -> view<4xi32>
+  %rfresh = buffer.view %control_state[%rfresh_off] : buffer -> view<4xi32>
+  %rlast = buffer.view %control_state[%rlast_off] : buffer -> view<4xi32>
   %rep_en = view.load %rctrl[2] : view<4xi32> -> i32
   view.store %c0_i32, %rctrl[0] : i32, view<4xi32>
   view.store %c0_i32, %rctrl[1] : i32, view<4xi32>
@@ -1490,9 +1651,16 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
       %end0 = scalar.addi %pos0, %len0 : i32
       %pflag = view.load %rpend[%row0] : view<4xi32> -> i32
       %ppos = view.load %rnext[%row0] : view<4xi32> -> i32
+      %fflag = view.load %rfresh[%row0] : view<4xi32> -> i32
+      %lpos = view.load %rlast[%row0] : view<4xi32> -> i32
       %p_nz = scalar.cmpi ne, %pflag, %c0_i32 : i32
       %p_eq = scalar.cmpi eq, %pos0, %ppos : i32
       %was_pend = scalar.andi %p_nz, %p_eq : i1
+      %pos_nz = scalar.cmpi ne, %pos0, %c0_i32 : i32
+      %f_nz = scalar.cmpi ne, %fflag, %c0_i32 : i32
+      %pos_jmp = scalar.cmpi ne, %pos0, %lpos : i32
+      %maybe_rest = scalar.ori %f_nz, %pos_jmp : i1
+      %need_probe = scalar.andi %pos_nz, %maybe_rest : i1
       %not_emit = scalar.cmpi eq, %emit_bit, %c0_i32 : i32
       %len_ge144 = scalar.cmpi uge, %len0, %c144_i32 : i32
       %len_gt144 = scalar.cmpi ugt, %len0, %c144_i32 : i32
@@ -1502,6 +1670,7 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
       %rep_cond0 = scalar.ori %was_pend, %len_gt144 : i1
       %rep_cond1 = scalar.andi %emit0, %rep_cond0 : i1
       %do_enc_rep = scalar.andi %not_spec, %rep_cond1 : i1
+      view.store %c0_i32, %rfresh[%row0] : i32, view<4xi32>
       scf.if %do_enc_only {
         view.store %c1_i32, %rctrl[0] : i32, view<4xi32>
         view.store %c1_i32, %rpend[%row0] : i32, view<4xi32>
@@ -1511,11 +1680,15 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
           view.store %c2_i32, %rctrl[0] : i32, view<4xi32>
           view.store %c0_i32, %rpend[%row0] : i32, view<4xi32>
         } else {
+          %do_cu = scalar.ori %was_pend, %need_probe : i1
+          scf.if %do_cu {
+            view.store %c1_i32, %rctrl[1] : i32, view<4xi32>
+          }
           view.store %c0_i32, %rpend[%row0] : i32, view<4xi32>
         }
       }
     } else {
-      scf.for %s = [%c0 to %n_sp step %c1] {
+      %n_cu = scf.for %s = [%c0 to %n_sp step %c1](%acc_cu = %c0_i32 : i32) -> (i32) {
         %sb = index.assume %s [lt(%s, %n_sp)] : index
         %pos_s = view.load %plv[%sb, 1] : view<[%n_sp]x9xi32> -> i32
         %row_raw = view.load %plv[%sb, 3] : view<[%n_sp]x9xi32> -> i32
@@ -1523,14 +1696,24 @@ func.def public @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: bu
         %row_i = index.cast %row_b : i32 to index
         %pf = view.load %rpend[%row_i] : view<4xi32> -> i32
         %pp = view.load %rnext[%row_i] : view<4xi32> -> i32
+        %ff = view.load %rfresh[%row_i] : view<4xi32> -> i32
+        %lp = view.load %rlast[%row_i] : view<4xi32> -> i32
         %pnz = scalar.cmpi ne, %pf, %c0_i32 : i32
         %peq = scalar.cmpi eq, %pos_s, %pp : i32
-        %hit = scalar.andi %pnz, %peq : i1
-        scf.if %hit {
-          view.store %c1_i32, %rctrl[1] : i32, view<4xi32>
-        }
+        %hit_p = scalar.andi %pnz, %peq : i1
+        %pos_nz = scalar.cmpi ne, %pos_s, %c0_i32 : i32
+        %f_nz = scalar.cmpi ne, %ff, %c0_i32 : i32
+        %pos_jmp = scalar.cmpi ne, %pos_s, %lp : i32
+        %maybe_r = scalar.ori %f_nz, %pos_jmp : i1
+        %hit_r = scalar.andi %pos_nz, %maybe_r : i1
+        %hit = scalar.ori %hit_p, %hit_r : i1
+        %inc = scalar.addi %acc_cu, %c1_i32 : i32
+        %next_cu = scf.select %hit, %inc, %acc_cu : i32
         view.store %c0_i32, %rpend[%row_i] : i32, view<4xi32>
+        view.store %c0_i32, %rfresh[%row_i] : i32, view<4xi32>
+        scf.yield %next_cu : i32
       }
+      view.store %n_cu, %rctrl[1] : i32, view<4xi32>
     }
   }
   func.return %first_count, %control_state, %begin, %size : i32, buffer, i64, i64
@@ -1549,6 +1732,8 @@ func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_pla
   %n = index.cast %cnt_b : i32 to index
   %plv = buffer.view %plan[%o0] : buffer -> view<[%n]x9xi32>
   %prog = buffer.view %progress[%o0] : buffer -> view<[%n]x21xi32>
+  %rlast_off_p = index.constant 4304 : offset
+  %rlast_p = buffer.view %control_state[%rlast_off_p] : buffer -> view<4xi32>
   %is_ver = scalar.cmpi ne, %verified, %c0_i32 : i32
   scf.if %is_ver {
     %recs = buffer.view %first_results[%o0] : buffer -> view<[%n]x10xi32>
@@ -1556,7 +1741,13 @@ func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_pla
       %ib = index.assume %i [lt(%i, %n)] : index
       %consumed = view.load %recs[%ib, 0] : view<[%n]x10xi32> -> i32
       %outputs = view.load %recs[%ib, 1] : view<[%n]x10xi32> -> i32
+      %pos_p = view.load %plv[%ib, 1] : view<[%n]x9xi32> -> i32
       %source = view.load %plv[%ib, 2] : view<[%n]x9xi32> -> i32
+      %row_p = view.load %plv[%ib, 3] : view<[%n]x9xi32> -> i32
+      %row_pb = scalar.assume %row_p [range(%row_p, 0, 3)] : i32
+      %row_pi = index.cast %row_pb : i32 to index
+      %end_p = scalar.addi %pos_p, %consumed : i32
+      view.store %end_p, %rlast_p[%row_pi] : i32, view<4xi32>
       %credit = view.load %plv[%ib, 7] : view<[%n]x9xi32> -> i32
       %spec = scalar.cmpi ne, %credit, %c0_i32 : i32
       %known = scf.select %spec, %c0_i32, %consumed : i32
@@ -1584,7 +1775,13 @@ func.def public @publish_epoch(%control_state: buffer, %plan: buffer, %media_pla
     scf.for %i = [%c0 to %n step %c1] {
       %ib = index.assume %i [lt(%i, %n)] : index
       %len = view.load %plv[%ib, 0] : view<[%n]x9xi32> -> i32
+      %pos_p = view.load %plv[%ib, 1] : view<[%n]x9xi32> -> i32
       %source = view.load %plv[%ib, 2] : view<[%n]x9xi32> -> i32
+      %row_p = view.load %plv[%ib, 3] : view<[%n]x9xi32> -> i32
+      %row_pb = scalar.assume %row_p [range(%row_p, 0, 3)] : i32
+      %row_pi = index.cast %row_pb : i32 to index
+      %end_p = scalar.addi %pos_p, %len : i32
+      view.store %end_p, %rlast_p[%row_pi] : i32, view<4xi32>
       %advance = scalar.addi %len, %len : i32
       %next = scalar.addi %source, %advance : i32
       %flags = view.load %plv[%ib, 6] : view<[%n]x9xi32> -> i32
@@ -1666,6 +1863,33 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
   %enc_v = buffer.view %control_state[%enc_off_e] : buffer -> view<128xi32>
   %rpair_off_e = index.constant 4232 : offset
   %rpair_v = buffer.view %control_state[%rpair_off_e] : buffer -> view<2xi32>
+  %sord_off_e = index.constant 4320 : offset
+  %sord_e = buffer.view %control_state[%sord_off_e] : buffer -> view<9xi32>
+  %sfix_off_e = index.constant 4356 : offset
+  %sfix_e = buffer.view %control_state[%sfix_off_e] : buffer -> view<9xi32>
+  %roots_at = index.constant 2688 : offset
+  %roots = buffer.view %control_state[%roots_at] : buffer -> view<2xi32>
+  %source = view.load %roots[0] : view<2xi32> -> i32
+  %ordinal = view.load %roots[1] : view<2xi32> -> i32
+  %ord_xbuf = view.load %sord_e[0] : view<9xi32> -> i32
+  %ord_mreq = view.load %sord_e[1] : view<9xi32> -> i32
+  %ord_mmeta = view.load %sord_e[2] : view<9xi32> -> i32
+  %ord_mgi = view.load %sord_e[3] : view<9xi32> -> i32
+  %ord_mui = view.load %sord_e[4] : view<9xi32> -> i32
+  %ord_mdi = view.load %sord_e[5] : view<9xi32> -> i32
+  %r_xbuf = func.call @request_buffer(%ord_xbuf) : (i32) -> (ref<@HalBuffer>)
+  %r_mreq = func.call @request_buffer(%ord_mreq) : (i32) -> (ref<@HalBuffer>)
+  %r_mmeta = func.call @request_buffer(%ord_mmeta) : (i32) -> (ref<@HalBuffer>)
+  %r_mgi = func.call @request_buffer(%ord_mgi) : (i32) -> (ref<@HalBuffer>)
+  %r_mui = func.call @request_buffer(%ord_mui) : (i32) -> (ref<@HalBuffer>)
+  %r_mdi = func.call @request_buffer(%ord_mdi) : (i32) -> (ref<@HalBuffer>)
+  %xbuf = ref.borrow %r_xbuf : ref<@HalBuffer> -> ptr<@HalBuffer>
+  %moe_req = ref.borrow %r_mreq : ref<@HalBuffer> -> ptr<@HalBuffer>
+  %moe_meta = ref.borrow %r_mmeta : ref<@HalBuffer> -> ptr<@HalBuffer>
+  %moe_gi = ref.borrow %r_mgi : ref<@HalBuffer> -> ptr<@HalBuffer>
+  %moe_ui = ref.borrow %r_mui : ref<@HalBuffer> -> ptr<@HalBuffer>
+  %moe_di = ref.borrow %r_mdi : ref<@HalBuffer> -> ptr<@HalBuffer>
+
   %ep_mode = view.load %rctrl_e[0] : view<4xi32> -> i32
   %ep_catchup = view.load %rctrl_e[1] : view<4xi32> -> i32
   %c2_e = scalar.constant 2 : i32
@@ -1673,13 +1897,14 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
   %is_enc_rep = scalar.cmpi eq, %ep_mode, %c2_e : i32
   %do_catchup = scalar.cmpi ne, %ep_catchup, %c0 : i32
   scf.if %do_catchup {
-    %rdst_cu = view.load %rpair_v[0] : view<2xi32> -> i32
-    %_cu = func.call @execute_6(%rdst_cu, %residual, %metadata, %origins, %state, %tokens, %outputs) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    %cu_b = scalar.assume %ep_catchup [range(%ep_catchup, 1, 4)] : i32
+    %cu_n = index.cast %cu_b : i32 to index
+    %cu_0 = index.constant 0 : index
+    %cu_1 = index.constant 1 : index
+    scf.for %cu_i = [%cu_0 to %cu_n step %cu_1] {
+      %_cu = func.call @run_replay_dec(%control_state, %source, %drafting, %residual, %metadata, %origins, %state, %tokens, %outputs, %xbuf, %moe_req, %moe_meta, %moe_gi, %moe_ui, %moe_di) : (buffer, i32, i1, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    }
   }
-  %roots_at = index.constant 2688 : offset
-  %roots = buffer.view %control_state[%roots_at] : buffer -> view<2xi32>
-  %source = view.load %roots[0] : view<2xi32> -> i32
-  %ordinal = view.load %roots[1] : view<2xi32> -> i32
   %requests_at = index.constant 2176 : offset
   %sizes_at = index.constant 2696 : offset
   %stages = buffer.view %control_state[%requests_at] : buffer -> view<128xi32>
@@ -1698,9 +1923,48 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
   func.call @stage_rows_pair(%source, %first_key, %second_key, %residual, %requests, %wait, %c0_i64, %second, %bytes) : (i32, buffer, buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalFence>, i64, i64, i64)
   ref.release %produced : ref<@HalFence>
   ref.release %root : ref<@HalBuffer>
+
+  %p37_e = view.load %sfix_e[0] : view<9xi32> -> i32
+  %p38_e = view.load %sfix_e[1] : view<9xi32> -> i32
+  %p39_e = view.load %sfix_e[2] : view<9xi32> -> i32
+  %ep_nc_e = view.load %sfix_e[8] : view<9xi32> -> i32
+  %mexec_off_e = index.constant 4416 : offset
+  %l37a_off_e = index.constant 4928 : offset
+  %l38a_off_e = index.constant 5440 : offset
+  %l39a_off_e = index.constant 5952 : offset
+  %l37v_off_e = index.constant 6464 : offset
+  %l38v_off_e = index.constant 6976 : offset
+  %l39v_off_e = index.constant 7488 : offset
+  %mexec_v = buffer.view %control_state[%mexec_off_e] : buffer -> view<128xi32>
+  %l37a_v = buffer.view %control_state[%l37a_off_e] : buffer -> view<128xi32>
+  %l38a_v = buffer.view %control_state[%l38a_off_e] : buffer -> view<128xi32>
+  %l39a_v = buffer.view %control_state[%l39a_off_e] : buffer -> view<128xi32>
+  %l37v_v = buffer.view %control_state[%l37v_off_e] : buffer -> view<128xi32>
+  %l38v_v = buffer.view %control_state[%l38v_off_e] : buffer -> view<128xi32>
+  %l39v_v = buffer.view %control_state[%l39v_off_e] : buffer -> view<128xi32>
+  %k37g_e = buffer.constant utf8("blk.37.moe.gate.indices") : buffer
+  %k37u_e = buffer.constant utf8("blk.37.moe.up.indices") : buffer
+  %k37d_e = buffer.constant utf8("blk.37.moe.down.indices") : buffer
+  %k38g_e = buffer.constant utf8("blk.38.moe.gate.indices") : buffer
+  %k38u_e = buffer.constant utf8("blk.38.moe.up.indices") : buffer
+  %k38d_e = buffer.constant utf8("blk.38.moe.down.indices") : buffer
+  %k39g_e = buffer.constant utf8("blk.39.moe.gate.indices") : buffer
+  %k39u_e = buffer.constant utf8("blk.39.moe.up.indices") : buffer
+  %k39d_e = buffer.constant utf8("blk.39.moe.down.indices") : buffer
+
   %target = scf.if %do_ver -> (i64) {
     %vst = view.load %ver_v[%sh_i] : view<128xi32> -> i32
-    %done_v = func.call @execute_7(%vst, %residual, %metadata, %origins, %state, %tokens, %committed, %results) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    %me_st = view.load %mexec_v[%sh_i] : view<128xi32> -> i32
+    %v37_st = view.load %l37v_v[%sh_i] : view<128xi32> -> i32
+    %v38_st = view.load %l38v_v[%sh_i] : view<128xi32> -> i32
+    %v39_st = view.load %l39v_v[%sh_i] : view<128xi32> -> i32
+    %_v0 = func.call @execute_6(%vst, %residual, %metadata, %origins, %state, %tokens, %xbuf) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    func.call @run_streamed_moe(%source, %p37_e, %me_st, %ep_nc_e, %k37g_e, %k37u_e, %k37d_e, %xbuf, %moe_req, %moe_meta, %moe_gi, %moe_ui, %moe_di) : (i32, i32, i32, i32, buffer, buffer, buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>)
+    %_v1 = func.call @execute_5(%v37_st, %residual, %metadata, %origins, %state, %xbuf) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    func.call @run_streamed_moe(%source, %p38_e, %me_st, %ep_nc_e, %k38g_e, %k38u_e, %k38d_e, %xbuf, %moe_req, %moe_meta, %moe_gi, %moe_ui, %moe_di) : (i32, i32, i32, i32, buffer, buffer, buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>)
+    %_v2 = func.call @execute_5(%v38_st, %residual, %metadata, %origins, %state, %xbuf) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    func.call @run_streamed_moe(%source, %p39_e, %me_st, %ep_nc_e, %k39g_e, %k39u_e, %k39d_e, %xbuf, %moe_req, %moe_meta, %moe_gi, %moe_ui, %moe_di) : (i32, i32, i32, i32, buffer, buffer, buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>)
+    %done_v = func.call @execute_7(%v39_st, %residual, %metadata, %origins, %state, %committed, %results, %xbuf) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
     %sc64 = scalar.extui %span_count : i32 to i64
     %rec = scalar.constant 40 : i64
     %len = scalar.muli %sc64, %rec : i64
@@ -1719,8 +1983,7 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
       %done_or = scf.if %is_enc_rep -> (i64) {
         %est = view.load %enc_v[%sh_i] : view<128xi32> -> i32
         %_e = func.call @execute_6(%est, %residual, %metadata, %origins, %state, %tokens, %outputs) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
-        %rdst = view.load %rpair_v[0] : view<2xi32> -> i32
-        %done_r = func.call @execute_6(%rdst, %residual, %metadata, %origins, %state, %tokens, %outputs) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+        %done_r = func.call @run_replay_dec(%control_state, %source, %drafting, %residual, %metadata, %origins, %state, %tokens, %outputs, %xbuf, %moe_req, %moe_meta, %moe_gi, %moe_ui, %moe_di) : (buffer, i32, i1, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
         %sc64 = scalar.extui %span_count : i32 to i64
         %w4 = scalar.constant 4 : i64
         %len = scalar.muli %sc64, %w4 : i64
@@ -1728,7 +1991,17 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
         scf.yield %done_r : i64
       } else {
         %ast = view.load %adv_v[%sh_i] : view<128xi32> -> i32
-        %done_a = func.call @execute_6(%ast, %residual, %metadata, %origins, %state, %tokens, %outputs) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+        %me_st = view.load %mexec_v[%sh_i] : view<128xi32> -> i32
+        %a37_st = view.load %l37a_v[%sh_i] : view<128xi32> -> i32
+        %a38_st = view.load %l38a_v[%sh_i] : view<128xi32> -> i32
+        %a39_st = view.load %l39a_v[%sh_i] : view<128xi32> -> i32
+        %_a0 = func.call @execute_6(%ast, %residual, %metadata, %origins, %state, %tokens, %xbuf) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+        func.call @run_streamed_moe(%source, %p37_e, %me_st, %ep_nc_e, %k37g_e, %k37u_e, %k37d_e, %xbuf, %moe_req, %moe_meta, %moe_gi, %moe_ui, %moe_di) : (i32, i32, i32, i32, buffer, buffer, buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>)
+        %_a1 = func.call @execute_5(%a37_st, %residual, %metadata, %origins, %state, %xbuf) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+        func.call @run_streamed_moe(%source, %p38_e, %me_st, %ep_nc_e, %k38g_e, %k38u_e, %k38d_e, %xbuf, %moe_req, %moe_meta, %moe_gi, %moe_ui, %moe_di) : (i32, i32, i32, i32, buffer, buffer, buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>)
+        %_a2 = func.call @execute_5(%a38_st, %residual, %metadata, %origins, %state, %xbuf) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+        func.call @run_streamed_moe(%source, %p39_e, %me_st, %ep_nc_e, %k39g_e, %k39u_e, %k39d_e, %xbuf, %moe_req, %moe_meta, %moe_gi, %moe_ui, %moe_di) : (i32, i32, i32, i32, buffer, buffer, buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>)
+        %done_a = func.call @execute_4(%a39_st, %residual, %metadata, %outputs, %xbuf) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
         %sc64 = scalar.extui %span_count : i32 to i64
         %w4 = scalar.constant 4 : i64
         %len = scalar.muli %sc64, %w4 : i64
@@ -1739,6 +2012,12 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
     }
     scf.yield %done_nv : i64
   }
+  ref.release %r_xbuf : ref<@HalBuffer>
+  ref.release %r_mreq : ref<@HalBuffer>
+  ref.release %r_mmeta : ref<@HalBuffer>
+  ref.release %r_mgi : ref<@HalBuffer>
+  ref.release %r_mui : ref<@HalBuffer>
+  ref.release %r_mdi : ref<@HalBuffer>
   %run_warm = scf.if %do_ver -> (i1) {
     scf.yield %drafting : i1
   } else {
