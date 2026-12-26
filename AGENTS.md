@@ -9,6 +9,8 @@ Read CONTRIBUTING.md before changing anything under `programs/`.
   Loom text package (`model.json` + `program/*.loom`) and `provenance.json`.
 - `model.id` in the card is `<author>/<program>`.
 - `bash tools/check.sh` must pass before you open the pull request.
+- To make an existing program faster, follow "Performance changes" in
+  CONTRIBUTING.md and use `.github/PULL_REQUEST_TEMPLATE/performance.md`.
 
 ## Hard rules
 

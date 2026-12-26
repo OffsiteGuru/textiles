@@ -132,6 +132,42 @@ new [release](https://github.com/peonist-ai/textiles/releases), tagged
    more, and so must `rows`. Without a limit, Loom can add rows until the
    program fails.
 
+## Performance changes
+
+To make an existing program faster, use the
+[performance template](.github/PULL_REQUEST_TEMPLATE/performance.md). Add
+`?template=performance.md` to the address of the new pull request page
+(`&template=performance.md` if the address already has a `?`), or run
+`gh pr create --template performance.md`.
+
+- **Commits.** A pull request can hold many optimizations. Give each one its
+  own commit, so that it can be measured and reverted alone.
+- **Measurements.** Run the full matrix in the template on base and head, back
+  to back, on one machine with the same settings. A quick run is enough for a
+  draft. Before merge, use 20 passes for single-stream decode
+  ([BetterBench](https://github.com/GGZ14/BetterBench) does this by default).
+  BetterBench does not measure decode at long context: state your method.
+- **Verdicts.** For single-stream decode, use the benchmark's significance
+  verdict. For other speed rows, run each side at least three times. Report a
+  change only if the ranges do not overlap. Otherwise, write "noise".
+- **Small gains are welcome.** If the end-to-end result is noise, give the
+  component gain and show that nothing got slower.
+- **Slower rows.** List each real slowdown under "Trade-offs". The program
+  owner must accept it before merge.
+- **Output changes.** Give each optimization a class: bit-exact, numerically
+  close or quality trade-off. The template lists the evidence for each. For a
+  numerically close change, the IFEval score must stay within its run-to-run
+  variation. State that variation.
+- **New commits.** If a later commit changes program code that the matrix runs,
+  measure head again. The base results stay valid if the machine and settings
+  are the same. Changes to tests, documents and provenance need no new run.
+- **Published speeds.** A text program must update `reported` in
+  `provenance.json` in a last commit, after the measurement. Use the 32K
+  prefill, weighted single-stream decode and max_sessions rows.
+
+The author supplies the matrix. The reviewer runs a smoke check: startup, T=0
+hashes, a long-context needle test and a few speeds.
+
 ## Before you open the pull request
 
 ```
