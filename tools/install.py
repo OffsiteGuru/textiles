@@ -13,6 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 NEMO = "Quat3rnion/nemochonk"
+DS41 = "Quat3rnion/deepseek-v41-flash"
 LEGACY = "a909b3601fb0acfe103c8e49c1dcc5a907a5197b"
 HALOGEN_02311_DIGEST = "@sha256:51ed7f47a4fa630d5f6ac5b196d3ea1a3c19a198ea8616fa06e2ef21535de3ba"
 HALOGEN_0242_DIGEST = "@sha256:5ae3e6ddc246bc04defd8dd66355b4efb27ad9f33f4a71b79fa793316bf1250c"
@@ -134,6 +135,11 @@ def launch(model, dest, cache_dir=None, *, dflash=False, slots=4):
         tag = HALOGEN_0242_DIGEST
         env += ["HALOGEN_LOOM_MODE=native", f"HALOGEN_KV_SLOTS={slots}",
                 "HALOGEN_MAX_TOKENS_DEFAULT=8192", "HALOGEN_MAX_TOKENS_CAP=65536"]
+    elif model == DS41:
+        if slots not in (2, 4):
+            raise ValueError(f"Unsupported DeepSeek-V4.1-Flash slot count: {slots} (expected 2 or 4)")
+        tag = HALOGEN_0242_DIGEST
+        env += ["HALOGEN_LOOM_MODE=native", f"HALOGEN_KV_SLOTS={slots}"]
     cmd = ["podman", "run", "--rm", "--device", "/dev/kfd", "--device", "/dev/dri",
            "--group-add", "keep-groups", "--security-opt", "seccomp=unconfined",
            "-p", "127.0.0.1:8731:8731", "-v", f"{dest}:/models/package:ro"]
@@ -197,8 +203,8 @@ def install(checkout, model, args, interactive=False):
 
     slots = getattr(args, "slots", None)
     if slots is not None:
-        if model != NEMO:
-            raise ValueError("--slots is only supported for Quat3rnion/nemochonk")
+        if model not in (NEMO, DS41):
+            raise ValueError("--slots is only supported for Quat3rnion/nemochonk and Quat3rnion/deepseek-v41-flash")
         max_sessions = card["presets"]["chat"].get("execution", {}).get("max_sessions", 4)
         if slots > max_sessions:
             raise ValueError(f"--slots {slots} exceeds package max_sessions ({max_sessions})")
@@ -208,8 +214,8 @@ def install(checkout, model, args, interactive=False):
     cache_dir = None
     if args.cache_dir is not None:
         execution = card["presets"]["chat"].get("execution", {})
-        if model != NEMO or not execution.get("prefix_cache_capacity"):
-            raise ValueError("--cache-dir requires a cache-enabled NemoChonk package")
+        if model not in (NEMO, DS41) or not execution.get("prefix_cache_capacity"):
+            raise ValueError("--cache-dir requires a cache-enabled NemoChonk or DeepSeek-V4.1-Flash package")
         cache_dir = args.cache_dir.expanduser().resolve()
         if (cache_dir.exists() or args.cache_dir.expanduser().is_symlink()
                 or cache_dir.is_relative_to(ROOT) or cache_dir.is_relative_to(dest)
@@ -274,9 +280,9 @@ def main():
     parser.add_argument("--dflash-checkpoint", type=Path, metavar="FILE",
                         help="use a local pinned DFlash2 model.safetensors instead of downloading it")
     parser.add_argument("--cache-dir", type=Path,
-                        help="NemoChonk: create a private 64 GiB disk cache for conversation state")
+                        help="NemoChonk / DeepSeek-V4.1-Flash: create a private 64 GiB disk cache for conversation state")
     parser.add_argument("--slots", type=int, choices=(2, 4, 8),
-                        help="NemoChonk: concurrent KV session slots (2, 4, or 8; default: 4)")
+                        help="NemoChonk (2, 4, 8) / DeepSeek-V4.1-Flash (2, 4): concurrent KV session slots (default: 4)")
     parser.add_argument("--run", action="store_true", help="start Halogen after installation")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as checkout:

@@ -141,6 +141,26 @@ test ! -e no/Quat3rnion/nemochonk
 if "${cli[@]}" User/Model --dest no --cache-dir "$tmp/other"; then exit 1; fi
 test ! -e "$tmp/other"
 
+# DeepSeek-V4.1-Flash uses Halogen 0.24.2 native mode, 2/4 KV slots, and optional disk cache.
+cp -R repo/programs/User/Model repo/programs/Quat3rnion/deepseek-v41-flash
+sed -i 's|User/Model|Quat3rnion/deepseek-v41-flash|;s|"variant":"native"|"execution":{"max_sessions":4,"prefix_cache_capacity":2},"variant":"native"|' \
+    repo/programs/Quat3rnion/deepseek-v41-flash/model.json
+git -C repo add programs
+git -C repo -c user.name=test -c user.email=test@example.org commit -qm 'ds41 fixture'
+"${cli[@]}" Quat3rnion/deepseek-v41-flash --dest ds41-ram --run
+grep -F 'HALOGEN_LOOM_MODE=native' invoked
+grep -F 'HALOGEN_KV_SLOTS=4' invoked
+grep -F 'sha256:5ae3e6ddc246bc04defd8dd66355b4efb27ad9f33f4a71b79fa793316bf1250c' invoked
+"${cli[@]}" Quat3rnion/deepseek-v41-flash --dest ds41-s2 --slots 2 --run
+grep -F 'HALOGEN_KV_SLOTS=2' invoked
+if "${cli[@]}" Quat3rnion/deepseek-v41-flash --dest ds41-s8 --slots 8 2>ds41err; then exit 1; fi
+grep -F 'max_sessions' ds41err
+ds41cache="$tmp/ds41 cache"
+"${cli[@]}" Quat3rnion/deepseek-v41-flash --dest ds41-disk --cache-dir "$ds41cache" --run
+[[ $(stat -c %a "$ds41cache") == 700 ]]
+grep -F -- "-v $ds41cache:/cache:rw" invoked
+grep -F 'HALOGEN_CACHE_DIR=/cache' invoked
+
 # This fixture has no pinned pair of NemoChonk variants. Reject it,
 # other models and explicit weight overrides before any download.
 for options in "User/Model --dflash" "Quat3rnion/nemochonk --dflash" \
