@@ -126,7 +126,7 @@ git -C repo add programs
 git -C repo -c user.name=test -c user.email=test@example.org commit -qm 'cache fixture'
 "${cli[@]}" Quat3rnion/nemochonk --dest ram --run
 grep -F 'HALOGEN_KV_SLOTS=4' invoked
-grep -F 'sha256:51ed7f47a4fa630d5f6ac5b196d3ea1a3c19a198ea8616fa06e2ef21535de3ba' invoked
+grep -F 'sha256:5ae3e6ddc246bc04defd8dd66355b4efb27ad9f33f4a71b79fa793316bf1250c' invoked
 if grep -Eq 'HALOGEN_(CACHE|ROPE_YARN|CTX)' invoked; then exit 1; fi
 cache="$tmp/private cache"
 "${cli[@]}" Quat3rnion/nemochonk --dest disk --cache-dir "$cache" --run
