@@ -1,0 +1,597 @@
+// The five draft layers share these fixed-shape WMMA kernels. Each batch
+// has eight input positions. Group-64 symmetric Q4 weights use FP16 scales.
+// The route buffer sets the x dispatch dimension to zero on the MTP path.
+// @dflash projections
+kernel.def export("graph_seed") @graph_seed(%active: buffer) {
+  %blocks = index.constant 12 : index
+  %threads = index.constant 256 : index
+  %rows = index.constant 8 : index
+  %one = index.constant 1 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant 12 : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, 12)] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%embedding: buffer, %state: buffer) {
+  %o = index.constant 0 : offset
+  %j = kernel.workitem.id<x> : index
+  %row = kernel.workgroup.id<y> : index
+  %x = buffer.view %embedding[%o] : buffer -> view<8x3072xf32>
+  %y = buffer.view %state[%o] : buffer -> view<8x3072xf32>
+  %tile = kernel.workgroup.id<x> : index
+  %step = index.constant 256 : index
+  %i = index.madd %tile, %step, %j : index
+  %value = view.load %x[%row, %i] : view<8x3072xf32> -> f32
+  view.store %value, %y[%row, %i] : f32, view<8x3072xf32>
+  kernel.return
+}
+
+kernel.def export("graph_rms") @graph_rms(%active: buffer) {
+  %blocks = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %rows = index.constant 8 : index
+  %one = index.constant 1 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant 1 : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, 1)] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%residual: buffer, %norm: buffer, %out: buffer) {
+  %o = index.constant 0 : offset
+  %j = kernel.workitem.id<x> : index
+  %row = kernel.workgroup.id<y> : index
+  %x = buffer.view %residual[%o] : buffer -> view<8x3072xf32>
+  %w = buffer.view %norm[%o] : buffer -> view<3072xf32>
+  %y = buffer.view %out[%o] : buffer -> view<8x3072xf16>
+  %zero = index.constant 0 : index
+  %step = index.constant 256 : index
+  %end = index.constant 3072 : index
+  %fzero = scalar.constant 0.0 : f32
+  %fraction = scalar.constant 0.00032552083333333333 : f32
+  %eps = scalar.constant 0.000001 : f32
+  %local = scf.for %d = [%j to %end step %step](%a = %fzero : f32) -> (f32) {
+    %v = view.load %x[%row, %d] : view<8x3072xf32> -> f32
+    %adj = scalar.fmaf %v, %v, %a : f32
+    scf.yield %adj : f32
+  }
+  %sum = kernel.workgroup.reduce<addf> %local : f32
+  %mean = scalar.fmaf %sum, %fraction, %eps : f32
+  %inv = scalar.rsqrtf %mean : f32
+  %slot = index.add %row, %zero : index
+  scf.for %i = [%j to %end step %step] {
+    %raw = view.load %x[%row, %i] : view<8x3072xf32> -> f32
+    %a = scalar.mulf %raw, %inv : f32
+    %scale = view.load %w[%i] : view<3072xf32> -> f32
+    %act = scalar.mulf %a, %scale : f32
+  %finishb = scalar.fptrunc %act : f32 to bf16
+  %finishf = scalar.extf %finishb : bf16 to f32
+  %finishh = scalar.fptrunc %finishf : f32 to f16
+    view.store %finishh, %y[%slot, %i] : f16, view<8x3072xf16>
+  }
+  kernel.return
+}
+
+kernel.def export("graph_finish") @graph_finish(%active: buffer) {
+  %blocks = index.constant 1 : index
+  %threads = index.constant 256 : index
+  %rows = index.constant 8 : index
+  %one = index.constant 1 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant 1 : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, 1)] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%residual: buffer, %norm: buffer, %out: buffer) {
+  %o = index.constant 0 : offset
+  %j = kernel.workitem.id<x> : index
+  %row = kernel.workgroup.id<y> : index
+  %x = buffer.view %residual[%o] : buffer -> view<8x3072xf32>
+  %w = buffer.view %norm[%o] : buffer -> view<3072xf32>
+  %y = buffer.view %out[%o] : buffer -> view<7x3072xf32>
+  %zero = index.constant 0 : index
+  %step = index.constant 256 : index
+  %end = index.constant 3072 : index
+  %fzero = scalar.constant 0.0 : f32
+  %fraction = scalar.constant 0.00032552083333333333 : f32
+  %eps = scalar.constant 0.000001 : f32
+  %local = scf.for %d = [%j to %end step %step](%a = %fzero : f32) -> (f32) {
+    %v = view.load %x[%row, %d] : view<8x3072xf32> -> f32
+    %adj = scalar.fmaf %v, %v, %a : f32
+    scf.yield %adj : f32
+  }
+  %sum = kernel.workgroup.reduce<addf> %local : f32
+  %mean = scalar.fmaf %sum, %fraction, %eps : f32
+  %inv = scalar.rsqrtf %mean : f32
+  %active = index.cmp ne, %row, %zero : index
+  scf.if %active {
+    %one = index.constant 1 : index
+    %slot = index.sub %row, %one : index
+  scf.for %i = [%j to %end step %step] {
+    %raw = view.load %x[%row, %i] : view<8x3072xf32> -> f32
+    %a = scalar.mulf %raw, %inv : f32
+    %scale = view.load %w[%i] : view<3072xf32> -> f32
+    %act = scalar.mulf %a, %scale : f32
+  %finishb = scalar.fptrunc %act : f32 to bf16
+  %finishf = scalar.extf %finishb : bf16 to f32
+    view.store %finishf, %y[%slot, %i] : f32, view<7x3072xf32>
+  }
+  }
+  kernel.return
+}
+
+kernel.def export("graph_conv_in") @graph_conv_in(%active: buffer) {
+  %blocks = index.constant 12 : index
+  %threads = index.constant 256 : index
+  %rows = index.constant 8 : index
+  %one = index.constant 1 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant 12 : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, 12)] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %projected: buffer, %base: buffer, %out: buffer) {
+  %o = index.constant 0 : offset
+  %j = kernel.workitem.id<x> : index
+  %row = kernel.workgroup.id<y> : index
+  %x = buffer.view %input[%o] : buffer -> view<8x3072xf16>
+  %p = buffer.view %projected[%o] : buffer -> view<8x4x192xf32>
+  %b = buffer.view %base[%o] : buffer -> view<4x3072xf32>
+  %y = buffer.view %out[%o] : buffer -> view<8x3072xf16>
+  %tile = kernel.workgroup.id<x> : index
+  %step = index.constant 256 : index
+  %i = index.madd %tile, %step, %j : index
+  %group = index.constant 16 : index
+  %p_i = index.div %i, %group : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %fzero = scalar.constant 0.0 : f32
+  %earlier = index.cmp ne, %row, %zero : index
+  %this_raw = view.load %x[%row, %i] : view<8x3072xf16> -> f16
+  %thisf = scalar.extf %this_raw : f16 to f32
+  %b0 = view.load %b[0, %i] : view<4x3072xf32> -> f32
+  %p0 = view.load %p[%row, 0, %p_i] : view<8x4x192xf32> -> f32
+  %p0b = scalar.fptrunc %p0 : f32 to bf16
+  %p0f = scalar.extf %p0b : bf16 to f32
+  %t0 = scalar.addf %b0, %p0f : f32
+  %v0 = scalar.mulf %thisf, %t0 : f32
+  %v1 = scf.if %earlier -> (f32) {
+    %prior = index.sub %row, %one : index
+    %old = view.load %x[%prior, %i] : view<8x3072xf16> -> f16
+    %oldf = scalar.extf %old : f16 to f32
+    %b1 = view.load %b[1, %i] : view<4x3072xf32> -> f32
+    %p1 = view.load %p[%row, 1, %p_i] : view<8x4x192xf32> -> f32
+  %p1b = scalar.fptrunc %p1 : f32 to bf16
+  %p1f = scalar.extf %p1b : bf16 to f32
+    %t1 = scalar.addf %b1, %p1f : f32
+    %v = scalar.mulf %oldf, %t1 : f32
+    scf.yield %v : f32
+  } else {
+    scf.yield %fzero : f32
+  }
+  %val = scalar.addf %v0, %v1 : f32
+  %convb = scalar.fptrunc %val : f32 to bf16
+  %convf = scalar.extf %convb : bf16 to f32
+  %convh = scalar.fptrunc %convf : f32 to f16
+  view.store %convh, %y[%row, %i] : f16, view<8x3072xf16>
+  kernel.return
+}
+
+kernel.def export("graph_conv_add") @graph_conv_add(%active: buffer) {
+  %blocks = index.constant 12 : index
+  %threads = index.constant 256 : index
+  %rows = index.constant 8 : index
+  %one = index.constant 1 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant 12 : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, 12)] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %projected: buffer, %base: buffer, %out: buffer) {
+  %o = index.constant 0 : offset
+  %j = kernel.workitem.id<x> : index
+  %row = kernel.workgroup.id<y> : index
+  %x = buffer.view %input[%o] : buffer -> view<8x3072xf32>
+  %p = buffer.view %projected[%o] : buffer -> view<8x4x192xf32>
+  %b = buffer.view %base[%o] : buffer -> view<4x3072xf32>
+  %y = buffer.view %out[%o] : buffer -> view<8x3072xf32>
+  %tile = kernel.workgroup.id<x> : index
+  %step = index.constant 256 : index
+  %i = index.madd %tile, %step, %j : index
+  %group = index.constant 16 : index
+  %p_i = index.div %i, %group : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %fzero = scalar.constant 0.0 : f32
+  %earlier = index.cmp ne, %row, %zero : index
+  %this_raw = view.load %x[%row, %i] : view<8x3072xf32> -> f32
+  %thisb = scalar.fptrunc %this_raw : f32 to bf16
+  %thisf = scalar.extf %thisb : bf16 to f32
+  %b0 = view.load %b[2, %i] : view<4x3072xf32> -> f32
+  %p0 = view.load %p[%row, 2, %p_i] : view<8x4x192xf32> -> f32
+  %p0b = scalar.fptrunc %p0 : f32 to bf16
+  %p0f = scalar.extf %p0b : bf16 to f32
+  %t0 = scalar.addf %b0, %p0f : f32
+  %v0 = scalar.mulf %thisf, %t0 : f32
+  %v1 = scf.if %earlier -> (f32) {
+    %prior = index.sub %row, %one : index
+    %old = view.load %x[%prior, %i] : view<8x3072xf32> -> f32
+  %oldb = scalar.fptrunc %old : f32 to bf16
+  %oldf = scalar.extf %oldb : bf16 to f32
+    %b1 = view.load %b[3, %i] : view<4x3072xf32> -> f32
+    %p1 = view.load %p[%row, 3, %p_i] : view<8x4x192xf32> -> f32
+  %p1b = scalar.fptrunc %p1 : f32 to bf16
+  %p1f = scalar.extf %p1b : bf16 to f32
+    %t1 = scalar.addf %b1, %p1f : f32
+    %v = scalar.mulf %oldf, %t1 : f32
+    scf.yield %v : f32
+  } else {
+    scf.yield %fzero : f32
+  }
+  %val = scalar.addf %v0, %v1 : f32
+  %convb = scalar.fptrunc %val : f32 to bf16
+  %convf = scalar.extf %convb : bf16 to f32
+  %r0 = view.load %y[%row, %i] : view<8x3072xf32> -> f32
+  %result = scalar.addf %r0, %convf : f32
+  %updatedb = scalar.fptrunc %result : f32 to bf16
+  %updatedf = scalar.extf %updatedb : bf16 to f32
+  view.store %updatedf, %y[%row, %i] : f32, view<8x3072xf32>
+  kernel.return
+}
+
+kernel.def export("draft_prepare_qkv") @draft_prepare_qkv(%active: buffer) {
+  %q = index.constant 8 : index
+  %h = index.constant 18 : index
+  %w = index.constant 128 : index
+  %one = index.constant 1 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant 8 : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, 8)] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %h, %one) workgroup_size(%w, %one, %one) : index
+} launch(%projected: buffer, %norm: buffer, %sin_cos: buffer, %queries: buffer, %keys: buffer, %values: buffer, %context: buffer) {
+  %offset = index.constant 0 : offset
+  %x = buffer.view %projected[%offset] : buffer -> view<8x2560xf32>
+  %n = buffer.view %norm[%offset] : buffer -> view<2x128xf32>
+  %r = buffer.view %sin_cos[%offset] : buffer -> view<8x2x64xf32>
+  %q = buffer.view %queries[%offset] : buffer -> view<8x16x128xf32>
+  %k = buffer.view %keys[%offset] : buffer -> view<2056x2x128xf32>
+  %v = buffer.view %values[%offset] : buffer -> view<2056x2x128xf32>
+  %row = kernel.workgroup.id<x> : index
+  %head = kernel.workgroup.id<y> : index
+  %lane = kernel.workitem.id<x> : index
+  %m = buffer.view %context[%offset] : buffer -> view<3xi32>
+  %size = view.load %m[0] : view<3xi32> -> i32
+  %contained = scalar.assume %size [range(%size, 0, 2048)] : i32
+  %cap = index.cast %contained : i32 to index
+  %i16 = index.constant 16 : index
+  %i128 = index.constant 128 : index
+  %half = index.constant 64 : index
+  %vstart = index.constant 2304 : index
+  %iq = index.cmp ult, %head, %i16 : index
+  %idx = index.madd %head, %i128, %lane : index
+  %side = index.cmp ult, %lane, %half : index
+  %cp = index.rem %lane, %half : index
+  %paired = scf.if %side -> (index) {
+    %p = index.add %idx, %half : index
+    scf.yield %p : index
+  } else {
+    %p = index.sub %idx, %half : index
+    scf.yield %p : index
+  }
+  %pair_lane = scf.if %side -> (index) {
+    %l = index.add %lane, %half : index
+    scf.yield %l : index
+  } else {
+    %l = index.sub %lane, %half : index
+    scf.yield %l : index
+  }
+  %a0 = view.load %x[%row, %idx] : view<8x2560xf32> -> f32
+  %a0b = scalar.fptrunc %a0 : f32 to bf16
+  %a = scalar.extf %a0b : bf16 to f32
+  %b0 = view.load %x[%row, %paired] : view<8x2560xf32> -> f32
+  %b0b = scalar.fptrunc %b0 : f32 to bf16
+  %b = scalar.extf %b0b : bf16 to f32
+  %sq = scalar.mulf %a, %a : f32
+  %sum = kernel.workgroup.reduce<addf> %sq : f32
+  %fraction = scalar.constant 0.0078125 : f32
+  %eps = scalar.constant 0.000001 : f32
+  %mean = scalar.fmaf %sum, %fraction, %eps : f32
+  %inv = scalar.rsqrtf %mean : f32
+  %type = scf.if %iq -> (index) {
+    %i = index.constant 0 : index
+    scf.yield %i : index
+  } else {
+    %i = index.constant 1 : index
+    scf.yield %i : index
+  }
+  %na = view.load %n[%type, %lane] : view<2x128xf32> -> f32
+  %nb = view.load %n[%type, %pair_lane] : view<2x128xf32> -> f32
+  %scaled_a = scalar.mulf %a, %inv : f32
+  %scaled_b = scalar.mulf %b, %inv : f32
+  %norm_a = scalar.mulf %scaled_a, %na : f32
+  %norm_b = scalar.mulf %scaled_b, %nb : f32
+  %cos = view.load %r[%row, 0, %cp] : view<8x2x64xf32> -> f32
+  %sin = view.load %r[%row, 1, %cp] : view<8x2x64xf32> -> f32
+  %minus_sin = scalar.negf %sin : f32
+  %sin_a = scf.select %side, %minus_sin, %sin : f32
+  %real = scalar.mulf %norm_a, %cos : f32
+  %imag = scalar.mulf %norm_b, %sin_a : f32
+  %out0 = scalar.addf %real, %imag : f32
+  %out_b = scalar.fptrunc %out0 : f32 to bf16
+  %out = scalar.extf %out_b : bf16 to f32
+  scf.if %iq {
+    view.store %out, %q[%row, %head, %lane] : f32, view<8x16x128xf32>
+  } else {
+    %k_head = index.sub %head, %i16 : index
+    %tail = index.add %cap, %row : index
+    view.store %out, %k[%tail, %k_head, %lane] : f32, view<2056x2x128xf32>
+    %v_slot = index.madd %k_head, %i128, %lane : index
+    %v_index = index.add %v_slot, %vstart : index
+    %v0 = view.load %x[%row, %v_index] : view<8x2560xf32> -> f32
+    %vb = scalar.fptrunc %v0 : f32 to bf16
+    %value = scalar.extf %vb : bf16 to f32
+    view.store %value, %v[%tail, %k_head, %lane] : f32, view<2056x2x128xf32>
+  }
+  kernel.return
+}
+
+kernel.def export("draft_attention") @draft_attention(%active: buffer) {
+  %rows = index.constant 8 : index
+  %heads = index.constant 16 : index
+  %threads = index.constant 512 : index
+  %one = index.constant 1 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant 8 : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, 8)] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %heads, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%query: buffer, %key: buffer, %value: buffer, %output: buffer, %context: buffer) {
+  %o = index.constant 0 : offset
+  %scratch_bytes = index.constant 8224 : offset
+  %scratch = buffer.alloca<workgroup> align(16) %scratch_bytes : buffer
+  %local = buffer.view %scratch[%o] : buffer -> view<2056xf32>
+  %q = buffer.view %query[%o] : buffer -> view<8x16x32x4xf32>
+  %k = buffer.view %key[%o] : buffer -> view<2056x2x32x4xf32>
+  %v = buffer.view %value[%o] : buffer -> view<2056x2x128xf32>
+  %y = buffer.view %output[%o] : buffer -> view<8x16x128xf32>
+  %row = kernel.workgroup.id<x> : index
+  %head = kernel.workgroup.id<y> : index
+  %wave = kernel.subgroup.id : index
+  %lane = kernel.subgroup.lane.id : index
+  %thread = kernel.workitem.id<x> : index
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %wave_count = index.constant 16 : index
+  %m = buffer.view %context[%o] : buffer -> view<3xi32>
+  %count = view.load %m[0] : view<3xi32> -> i32
+  %safe_count = scalar.assume %count [range(%count, 0, 2048)] : i32
+  %prefix = index.cast %safe_count : i32 to index
+  %window = index.add %prefix, %one : index
+  %paired = index.constant 8 : index
+  %dim = index.constant 128 : index
+  %kv_head = index.div %head, %paired : index
+  %limit = index.add %window, %row : index
+  %qv = vector.load %q[%row, %head, %lane, 0] : view<8x16x32x4xf32> -> vector<4xf32>
+  %scaled = scalar.constant 0.08838834764831845 : f32
+  %fzero = scalar.constant 0.0 : f32
+  %dead = scalar.constant -inf : f32
+  %leader = index.cmp eq, %lane, %zero : index
+  scf.for %t = [%wave to %limit step %wave_count] {
+    %kk = vector.load %k[%t, %kv_head, %lane, 0] : view<2056x2x32x4xf32> -> vector<4xf32>
+    %dot = vector.dotf<reassoc|contract> %qv, %kk, %fzero : vector<4xf32>, vector<4xf32>, f32
+    %total = kernel.subgroup.reduce<addf> %dot : f32
+    scf.if %leader {
+      %logit = scalar.mulf %total, %scaled : f32
+      view.store %logit, %local[%t] : f32, view<2056xf32>
+    }
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %stride = index.constant 512 : index
+  %thread_max = scf.for %i = [%thread to %limit step %stride](%acc = %dead : f32) -> (f32) {
+    %x = view.load %local[%i] : view<2056xf32> -> f32
+    %m0 = scalar.maxnumf %x, %acc : f32
+    scf.yield %m0 : f32
+  }
+  %max = kernel.workgroup.reduce<maxnumf> %thread_max : f32
+  %thread_sum = scf.for %i = [%thread to %limit step %stride](%acc = %fzero : f32) -> (f32) {
+    %x = view.load %local[%i] : view<2056xf32> -> f32
+    %regular = scalar.subf %x, %max : f32
+    %exp = scalar.expf<afn> %regular : f32
+    view.store %exp, %local[%i] : f32, view<2056xf32>
+    %next = scalar.addf %acc, %exp : f32
+    scf.yield %next : f32
+  }
+  %denominator = kernel.workgroup.reduce<addf> %thread_sum : f32
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %split_bytes = index.constant 2048 : offset
+  %split_memory = buffer.alloca<workgroup> align(16) %split_bytes : buffer
+  %split = buffer.view %split_memory[%o] : buffer -> view<4x128xf32>
+  %parts = index.constant 4 : index
+  %part = index.div %thread, %dim : index
+  %coordinate = index.rem %thread, %dim : index
+  %valid_part = index.cmp ult, %part, %parts : index
+  scf.if %valid_part {
+    %result = scf.for %pos = [%part to %limit step %parts](%sum = %fzero : f32) -> (f32) {
+      %p = view.load %local[%pos] : view<2056xf32> -> f32
+      %literal = view.load %v[%pos, %kv_head, %coordinate] : view<2056x2x128xf32> -> f32
+      %updated = scalar.fmaf %literal, %p, %sum : f32
+      scf.yield %updated : f32
+    }
+    view.store %result, %split[%part, %coordinate] : f32, view<4x128xf32>
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %valid_output = index.cmp ult, %thread, %dim : index
+  scf.if %valid_output {
+    %amount0 = view.load %split[0, %thread] : view<4x128xf32> -> f32
+    %total0 = scalar.addf %fzero, %amount0 : f32
+    %amount1 = view.load %split[1, %thread] : view<4x128xf32> -> f32
+    %total1 = scalar.addf %total0, %amount1 : f32
+    %amount2 = view.load %split[2, %thread] : view<4x128xf32> -> f32
+    %total2 = scalar.addf %total1, %amount2 : f32
+    %amount3 = view.load %split[3, %thread] : view<4x128xf32> -> f32
+    %total3 = scalar.addf %total2, %amount3 : f32
+    %normalized = scalar.divf %total3, %denominator : f32
+    view.store %normalized, %y[%row, %head, %thread] : f32, view<8x16x128xf32>
+  }
+  kernel.return
+}
+
+
+kernel.def export("graph_cast_attention") @graph_cast_attention(%active: buffer) {
+  %blocks = index.constant 8 : index
+  %threads = index.constant 256 : index
+  %rows = index.constant 8 : index
+  %one = index.constant 1 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant 8 : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, 8)] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%input: buffer, %output: buffer) {
+  %o = index.constant 0 : offset
+  %j = kernel.workitem.id<x> : index
+  %row = kernel.workgroup.id<y> : index
+  %x = buffer.view %input[%o] : buffer -> view<8x2048xf32>
+  %y = buffer.view %output[%o] : buffer -> view<8x2048xf16>
+  %tile = kernel.workgroup.id<x> : index
+  %step = index.constant 256 : index
+  %i = index.madd %tile, %step, %j : index
+  %value = view.load %x[%row, %i] : view<8x2048xf32> -> f32
+  %halfb = scalar.fptrunc %value : f32 to bf16
+  %halff = scalar.extf %halfb : bf16 to f32
+  %halfh = scalar.fptrunc %halff : f32 to f16
+  view.store %halfh, %y[%row, %i] : f16, view<8x2048xf16>
+  kernel.return
+}
+
+kernel.def export("draft_silu") @draft_silu(%active: buffer) {
+  %blocks = index.constant 24 : index
+  %tokens = index.constant 8 : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant 24 : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, 24)] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %tokens, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%values: buffer, %output: buffer) {
+  %o = index.constant 0 : offset
+  %x = buffer.view %values[%o] : buffer -> view<8x2x6144xf32>
+  %y = buffer.view %output[%o] : buffer -> view<8x6144xf16>
+  %group = kernel.workgroup.id<x> : index
+  %token = kernel.workgroup.id<y> : index
+  %lane = kernel.workitem.id<x> : index
+  %tile = index.constant 256 : index
+  %d = index.madd %group, %tile, %lane : index
+  %g0 = view.load %x[%token, 0, %d] : view<8x2x6144xf32> -> f32
+  %u0 = view.load %x[%token, 1, %d] : view<8x2x6144xf32> -> f32
+  %gb = scalar.fptrunc %g0 : f32 to bf16
+  %ub = scalar.fptrunc %u0 : f32 to bf16
+  %g = scalar.extf %gb : bf16 to f32
+  %u = scalar.extf %ub : bf16 to f32
+  %negative = scalar.negf %g : f32
+  %low = scalar.constant -80.0 : f32
+  %high = scalar.constant 80.0 : f32
+  %bounded_low = scalar.maxnumf %negative, %low : f32
+  %bounded = scalar.minnumf %bounded_low, %high : f32
+  %e = scalar.expf<afn> %bounded : f32
+  %one = scalar.constant 1.0 : f32
+  %denominator = scalar.addf %one, %e : f32
+  %active = scalar.divf %g, %denominator : f32
+  %product = scalar.mulf %active, %u : f32
+  %brain = scalar.fptrunc %product : f32 to bf16
+  %wide = scalar.extf %brain : bf16 to f32
+  %x16 = scalar.fptrunc %wide : f32 to f16
+  view.store %x16, %y[%token, %d] : f16, view<8x6144xf16>
+  kernel.return
+}
+
+
+
+kernel.def export("graph_select_project") @graph_select_project(%active: buffer) {
+  %columns = index.constant 256 : index
+  %rows = index.constant 7 : index
+  %one = index.constant 1 : index
+  %threads = index.constant 32 : index
+  %route_off = index.constant 0 : offset
+  %route_view = buffer.view %active[%route_off] : buffer -> view<1xi32>
+  %route_flag = view.load %route_view[0] : view<1xi32> -> i32
+  %route_zero = scalar.constant 0 : i32
+  %route_on = scalar.cmpi ne, %route_flag, %route_zero : i32
+  %route_groups = scalar.constant 256 : i32
+  %route_n = scf.select %route_on, %route_groups, %route_zero : i32
+  %route_safe = scalar.assume %route_n [range(%route_n, 0, 256)] : i32
+  %route_x = index.cast %route_safe : i32 to index
+  kernel.launch.config workgroups(%route_x, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%h: buffer, %weights: buffer, %out: buffer) {
+  %o = index.constant 0 : offset
+  %x = buffer.view %h[%o] : buffer -> view<7x24x32x4xf32>
+  %w = buffer.view %weights[%o] : buffer -> view<256x24x32x4xf32>
+  %y = buffer.view %out[%o] : buffer -> view<7x256xf32>
+  %row = kernel.workgroup.id<y> : index
+  %col = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %i0 = index.constant 0 : index
+  %i1 = index.constant 1 : index
+  %n = index.constant 24 : index
+  %zero = scalar.constant 0.0 : f32
+  %partial = scf.for %i = [%i0 to %n step %i1](%acc = %zero : f32) -> (f32) {
+    %xx = vector.load %x[%row, %i, %lane, 0] : view<7x24x32x4xf32> -> vector<4xf32>
+    %ww = vector.load %w[%col, %i, %lane, 0] : view<256x24x32x4xf32> -> vector<4xf32>
+    %p = vector.dotf<reassoc|contract> %xx, %ww, %acc : vector<4xf32>, vector<4xf32>, f32
+    scf.yield %p : f32
+  }
+  %total = kernel.subgroup.reduce<addf> %partial : f32
+  %leader = index.cmp eq, %lane, %i0 : index
+  scf.if %leader {
+    %q = scalar.fptrunc %total : f32 to bf16
+    %qf = scalar.extf %q : bf16 to f32
+    view.store %qf, %y[%row, %col] : f32, view<7x256xf32>
+  }
+  kernel.return
+}

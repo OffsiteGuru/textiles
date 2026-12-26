@@ -169,6 +169,27 @@ The default is [stock](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-
 Use `--variant abliterated` for the [abliterated conversion](https://huggingface.co/Quat3rnion/NemoChonk-Nano-95B-A7B-Preview-abliterated-Halogen-Loom).
 Both packages use the same Pixtral weights.
 
+### Optional adaptive DFlash2 drafting on Strix Halo
+
+From the repository root, add `--dflash` to the normal install. Use
+Python 3.11+ with NumPy and the Hugging Face CLI (`hf`).
+
+```bash
+python3 -m pip install numpy
+python3 tools/install.py Quat3rnion/nemochonk --dflash \
+  --repo "$PWD" --ref "$(git branch --show-current)"
+"$HOME/models/textiles/Quat3rnion/nemochonk-dflash/run.sh"
+```
+
+Stock is the default. With `--variant abliterated`, launch
+`nemochonk-abliterated-dflash/run.sh` instead. Both install separately
+from the standard packages. The installer downloads a 1.12 GB
+[DFlash2 checkpoint](https://huggingface.co/tlwu/NemoChonk-Nano-95B-A7B-DFlash2/tree/9ab9d4aa5aa89e631f4f2e8b640e96e03943abd6)
+and builds 541 MB of draft files locally. To reuse a downloaded checkpoint,
+add `--dflash-checkpoint /path/to/model.safetensors`.
+
+### Manual preparation
+
 Run the commands from this folder with Python 3.11 or later and the Hugging
 Face CLI (`hf`). Keep the checkpoint and output **outside the repository**.
 The package needs about **68.6 GiB** of prepared weights (32 files, no

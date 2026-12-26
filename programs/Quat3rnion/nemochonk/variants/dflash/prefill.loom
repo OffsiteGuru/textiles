@@ -1,0 +1,335 @@
+// Capture the same five target-layer outputs for each prefill width.
+// A 4096-token dispatch keeps its last 2048 positions. Multi-span and
+// padding rows are excluded from the position map before scatter.
+kernel.def export("dflash_prompt_tap_1") @dflash_prompt_tap_1() {
+  %rows = index.constant 8 : index
+  %tiles = index.constant 12 : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%tiles, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%values: buffer, %meta: buffer, %stage: buffer, %layer: index) {
+  %o = index.constant 0 : offset
+  %r_at = index.constant 16 : offset
+  %x = buffer.view %values[%o] : buffer -> view<1x12x256xf32>
+  %y = buffer.view %stage[%o] : buffer -> view<8x5x12x256xf16>
+  %m = buffer.view %meta[%o] : buffer -> view<4xi32>
+  %records = buffer.view %meta[%r_at] : buffer -> view<4x9xi32>
+  %tile = kernel.workgroup.id<x> : index
+  %row = kernel.workgroup.id<y> : index
+  %d = kernel.workitem.id<x> : index
+  %i = index.cast %row : index to i32
+  %cursor = scalar.constant 0 : i32
+  %source_i = scalar.addi %cursor, %i : i32
+  %size = scalar.constant 1 : i32
+  %len = view.load %records[0, 0] : view<4x9xi32> -> i32
+  %present = scalar.cmpi ult, %i, %len : i32
+  %in_shape = scalar.cmpi ult, %source_i, %size : i32
+  %own = scalar.constant 1 : i32
+  %spans = view.load %m[0] : view<4xi32> -> i32
+  %solo = scalar.cmpi eq, %spans, %own : i32
+  %ok1 = scalar.andi %present, %in_shape : i1
+  %ok = scalar.andi %ok1, %solo : i1
+  // Inactive rows of a partial WMMA packet use finite zeros.
+  %e = index.constant 8 : index
+  %pack_id = index.div %row, %e : index
+  %pack_first = index.mul %pack_id, %e : index
+  %first = index.cast %pack_first : index to i32
+  %has_pack = scalar.cmpi ult, %first, %len : i32
+  %active = scalar.andi %has_pack, %solo : i1
+  scf.if %active {
+    %item = scf.if %ok -> (f16) {
+      %source = scalar.assume %source_i [range(%source_i, 0, 0)] : i32
+      %s = index.cast %source : i32 to index
+      %raw = view.load %x[%s, %tile, %d] : view<1x12x256xf32> -> f32
+      %b = scalar.fptrunc %raw : f32 to bf16
+      %v = scalar.extf %b : bf16 to f32
+      %h = scalar.fptrunc %v : f32 to f16
+      scf.yield %h : f16
+    } else {
+      %z = scalar.constant 0.0 : f32
+      %h = scalar.fptrunc %z : f32 to f16
+      scf.yield %h : f16
+    }
+    %tap = index.assume %layer [range(%layer, 0, 4)] : index
+    view.store %item, %y[%row, %tap, %tile, %d] : f16, view<8x5x12x256xf16>
+  }
+  kernel.return
+}
+
+kernel.def export("dflash_prompt_tap_4") @dflash_prompt_tap_4() {
+  %rows = index.constant 8 : index
+  %tiles = index.constant 12 : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%tiles, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%values: buffer, %meta: buffer, %stage: buffer, %layer: index) {
+  %o = index.constant 0 : offset
+  %r_at = index.constant 16 : offset
+  %x = buffer.view %values[%o] : buffer -> view<4x12x256xf32>
+  %y = buffer.view %stage[%o] : buffer -> view<8x5x12x256xf16>
+  %m = buffer.view %meta[%o] : buffer -> view<4xi32>
+  %records = buffer.view %meta[%r_at] : buffer -> view<4x9xi32>
+  %tile = kernel.workgroup.id<x> : index
+  %row = kernel.workgroup.id<y> : index
+  %d = kernel.workitem.id<x> : index
+  %i = index.cast %row : index to i32
+  %cursor = view.load %records[0, 4] : view<4x9xi32> -> i32
+  %source_i = scalar.addi %cursor, %i : i32
+  %size = scalar.constant 4 : i32
+  %len = view.load %records[0, 0] : view<4x9xi32> -> i32
+  %present = scalar.cmpi ult, %i, %len : i32
+  %in_shape = scalar.cmpi ult, %source_i, %size : i32
+  %own = scalar.constant 1 : i32
+  %spans = view.load %m[0] : view<4xi32> -> i32
+  %solo = scalar.cmpi eq, %spans, %own : i32
+  %ok1 = scalar.andi %present, %in_shape : i1
+  %ok = scalar.andi %ok1, %solo : i1
+  // Inactive rows of a partial WMMA packet use finite zeros.
+  %e = index.constant 8 : index
+  %pack_id = index.div %row, %e : index
+  %pack_first = index.mul %pack_id, %e : index
+  %first = index.cast %pack_first : index to i32
+  %has_pack = scalar.cmpi ult, %first, %len : i32
+  %active = scalar.andi %has_pack, %solo : i1
+  scf.if %active {
+    %item = scf.if %ok -> (f16) {
+      %source = scalar.assume %source_i [range(%source_i, 0, 3)] : i32
+      %s = index.cast %source : i32 to index
+      %raw = view.load %x[%s, %tile, %d] : view<4x12x256xf32> -> f32
+      %b = scalar.fptrunc %raw : f32 to bf16
+      %v = scalar.extf %b : bf16 to f32
+      %h = scalar.fptrunc %v : f32 to f16
+      scf.yield %h : f16
+    } else {
+      %z = scalar.constant 0.0 : f32
+      %h = scalar.fptrunc %z : f32 to f16
+      scf.yield %h : f16
+    }
+    %tap = index.assume %layer [range(%layer, 0, 4)] : index
+    view.store %item, %y[%row, %tap, %tile, %d] : f16, view<8x5x12x256xf16>
+  }
+  kernel.return
+}
+
+kernel.def export("dflash_prompt_tap_8") @dflash_prompt_tap_8() {
+  %rows = index.constant 8 : index
+  %tiles = index.constant 12 : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%tiles, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%values: buffer, %meta: buffer, %stage: buffer, %layer: index) {
+  %o = index.constant 0 : offset
+  %r_at = index.constant 16 : offset
+  %x = buffer.view %values[%o] : buffer -> view<8x12x256xf32>
+  %y = buffer.view %stage[%o] : buffer -> view<8x5x12x256xf16>
+  %m = buffer.view %meta[%o] : buffer -> view<4xi32>
+  %records = buffer.view %meta[%r_at] : buffer -> view<4x9xi32>
+  %tile = kernel.workgroup.id<x> : index
+  %row = kernel.workgroup.id<y> : index
+  %d = kernel.workitem.id<x> : index
+  %i = index.cast %row : index to i32
+  %cursor = view.load %records[0, 4] : view<4x9xi32> -> i32
+  %source_i = scalar.addi %cursor, %i : i32
+  %size = scalar.constant 8 : i32
+  %len = view.load %records[0, 0] : view<4x9xi32> -> i32
+  %present = scalar.cmpi ult, %i, %len : i32
+  %in_shape = scalar.cmpi ult, %source_i, %size : i32
+  %own = scalar.constant 1 : i32
+  %spans = view.load %m[0] : view<4xi32> -> i32
+  %solo = scalar.cmpi eq, %spans, %own : i32
+  %ok1 = scalar.andi %present, %in_shape : i1
+  %ok = scalar.andi %ok1, %solo : i1
+  // Inactive rows of a partial WMMA packet use finite zeros.
+  %e = index.constant 8 : index
+  %pack_id = index.div %row, %e : index
+  %pack_first = index.mul %pack_id, %e : index
+  %first = index.cast %pack_first : index to i32
+  %has_pack = scalar.cmpi ult, %first, %len : i32
+  %active = scalar.andi %has_pack, %solo : i1
+  scf.if %active {
+    %item = scf.if %ok -> (f16) {
+      %source = scalar.assume %source_i [range(%source_i, 0, 7)] : i32
+      %s = index.cast %source : i32 to index
+      %raw = view.load %x[%s, %tile, %d] : view<8x12x256xf32> -> f32
+      %b = scalar.fptrunc %raw : f32 to bf16
+      %v = scalar.extf %b : bf16 to f32
+      %h = scalar.fptrunc %v : f32 to f16
+      scf.yield %h : f16
+    } else {
+      %z = scalar.constant 0.0 : f32
+      %h = scalar.fptrunc %z : f32 to f16
+      scf.yield %h : f16
+    }
+    %tap = index.assume %layer [range(%layer, 0, 4)] : index
+    view.store %item, %y[%row, %tap, %tile, %d] : f16, view<8x5x12x256xf16>
+  }
+  kernel.return
+}
+
+kernel.def export("dflash_prompt_tap_4096") @dflash_prompt_tap_4096() {
+  %rows = index.constant 2048 : index
+  %tiles = index.constant 12 : index
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%tiles, %rows, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%values: buffer, %meta: buffer, %stage: buffer, %layer: index) {
+  %o = index.constant 0 : offset
+  %r_at = index.constant 16 : offset
+  %x = buffer.view %values[%o] : buffer -> view<4096x12x256xf32>
+  %y = buffer.view %stage[%o] : buffer -> view<2048x5x12x256xf16>
+  %m = buffer.view %meta[%o] : buffer -> view<4xi32>
+  %records = buffer.view %meta[%r_at] : buffer -> view<4x9xi32>
+  %tile = kernel.workgroup.id<x> : index
+  %row = kernel.workgroup.id<y> : index
+  %d = kernel.workitem.id<x> : index
+  %i = index.cast %row : index to i32
+  %cursor = view.load %records[0, 4] : view<4x9xi32> -> i32
+  %size = scalar.constant 4096 : i32
+  %len = view.load %records[0, 0] : view<4x9xi32> -> i32
+  // Stage the suffix that fits in the draft context ring.
+  %window = scalar.constant 2048 : i32
+  %retained = scalar.minui %len, %window : i32
+  %skip = scalar.subi %len, %retained : i32
+  %first_source = scalar.addi %cursor, %skip : i32
+  %source_i = scalar.addi %first_source, %i : i32
+  %present = scalar.cmpi ult, %i, %len : i32
+  %in_shape = scalar.cmpi ult, %source_i, %size : i32
+  %own = scalar.constant 1 : i32
+  %spans = view.load %m[0] : view<4xi32> -> i32
+  %solo = scalar.cmpi eq, %spans, %own : i32
+  %ok1 = scalar.andi %present, %in_shape : i1
+  %ok = scalar.andi %ok1, %solo : i1
+  // Inactive rows of a partial WMMA packet use finite zeros.
+  %e = index.constant 8 : index
+  %pack_id = index.div %row, %e : index
+  %pack_first = index.mul %pack_id, %e : index
+  %first = index.cast %pack_first : index to i32
+  %has_pack = scalar.cmpi ult, %first, %len : i32
+  %active = scalar.andi %has_pack, %solo : i1
+  scf.if %active {
+    %item = scf.if %ok -> (f16) {
+      %source = scalar.assume %source_i [range(%source_i, 0, 4095)] : i32
+      %s = index.cast %source : i32 to index
+      %raw = view.load %x[%s, %tile, %d] : view<4096x12x256xf32> -> f32
+      %b = scalar.fptrunc %raw : f32 to bf16
+      %v = scalar.extf %b : bf16 to f32
+      %h = scalar.fptrunc %v : f32 to f16
+      scf.yield %h : f16
+    } else {
+      %z = scalar.constant 0.0 : f32
+      %h = scalar.fptrunc %z : f32 to f16
+      scf.yield %h : f16
+    }
+    %tap = index.assume %layer [range(%layer, 0, 4)] : index
+    view.store %item, %y[%row, %tap, %tile, %d] : f16, view<2048x5x12x256xf16>
+  }
+  kernel.return
+}
+
+kernel.def export("dflash_prompt_map_8") @dflash_prompt_map_8() {
+  %rows = index.constant 8 : index
+  %freqs = index.constant 64 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%freqs, %one, %one) : index
+} launch(%meta: buffer, %frequencies: buffer, %position: buffer, %angles: buffer) {
+  %z = index.constant 0 : offset
+  %start_rec = index.constant 16 : offset
+  %mh = buffer.view %meta[%z] : buffer -> view<4xi32>
+  %mr = buffer.view %meta[%start_rec] : buffer -> view<4x9xi32>
+  %inv_freq = buffer.view %frequencies[%z] : buffer -> view<64xf32>
+  %out = buffer.view %position[%z] : buffer -> view<8xi32>
+  %phase = buffer.view %angles[%z] : buffer -> view<8x2x64xf32>
+  %row = kernel.workgroup.id<x> : index
+  %frequency = kernel.workitem.id<x> : index
+  %row32 = index.cast %row : index to i32
+  %zero = index.constant 0 : index
+  %one = scalar.constant 1 : i32
+  %nil = scalar.constant -1 : i32
+  %spans = view.load %mh[0] : view<4xi32> -> i32
+  %solo = scalar.cmpi eq, %spans, %one : i32
+  %count = view.load %mr[0, 0] : view<4x9xi32> -> i32
+  %start = view.load %mr[0, 1] : view<4x9xi32> -> i32
+  %live = scalar.cmpi ult, %row32, %count : i32
+  %active = scalar.andi %solo, %live : i1
+  %absolute = scalar.addi %start, %row32 : i32
+  %pos = scf.select %active, %absolute, %nil : i32
+  %leader = index.cmp eq, %frequency, %zero : index
+  scf.if %leader {
+    view.store %pos, %out[%row] : i32, view<8xi32>
+  }
+  %float_pos = scalar.sitofp %pos : i32 to f32
+  %inv = view.load %inv_freq[%frequency] : view<64xf32> -> f32
+  %radians = scalar.mulf %float_pos, %inv : f32
+  %inverse_period = scalar.constant 0.15915494309189535 : f32
+  %half = scalar.constant 0.5 : f32
+  %turns_plus_half = scalar.fmaf %radians, %inverse_period, %half : f32
+  %turns = scalar.floorf %turns_plus_half : f32
+  %minus_turns = scalar.negf %turns : f32
+  %period_high = scalar.constant 6.2831854820251465 : f32
+  %period_low = scalar.constant -1.7484556025237907e-7 : f32
+  %remainder = scalar.fmaf %minus_turns, %period_high, %radians : f32
+  %reduced = scalar.fmaf %minus_turns, %period_low, %remainder : f32
+  %cosine = scalar.cosf<afn> %reduced : f32
+  %sine = scalar.sinf<afn> %reduced : f32
+  view.store %cosine, %phase[%row, 0, %frequency] : f32, view<8x2x64xf32>
+  view.store %sine, %phase[%row, 1, %frequency] : f32, view<8x2x64xf32>
+  kernel.return
+}
+
+// @dflash prompt_8
+kernel.def export("dflash_prompt_map_2048") @dflash_prompt_map_2048() {
+  %rows = index.constant 2048 : index
+  %freqs = index.constant 64 : index
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%freqs, %one, %one) : index
+} launch(%meta: buffer, %frequencies: buffer, %position: buffer, %angles: buffer) {
+  %z = index.constant 0 : offset
+  %start_rec = index.constant 16 : offset
+  %mh = buffer.view %meta[%z] : buffer -> view<4xi32>
+  %mr = buffer.view %meta[%start_rec] : buffer -> view<4x9xi32>
+  %inv_freq = buffer.view %frequencies[%z] : buffer -> view<64xf32>
+  %out = buffer.view %position[%z] : buffer -> view<2048xi32>
+  %phase = buffer.view %angles[%z] : buffer -> view<2048x2x64xf32>
+  %row = kernel.workgroup.id<x> : index
+  %frequency = kernel.workitem.id<x> : index
+  %row32 = index.cast %row : index to i32
+  %zero = index.constant 0 : index
+  %one = scalar.constant 1 : i32
+  %nil = scalar.constant -1 : i32
+  %spans = view.load %mh[0] : view<4xi32> -> i32
+  %solo = scalar.cmpi eq, %spans, %one : i32
+  %count = view.load %mr[0, 0] : view<4x9xi32> -> i32
+  %start = view.load %mr[0, 1] : view<4x9xi32> -> i32
+  %live = scalar.cmpi ult, %row32, %count : i32
+  %active = scalar.andi %solo, %live : i1
+  // Use the same suffix as dflash_prompt_tap_4096.
+  %window = scalar.constant 2048 : i32
+  %retained = scalar.minui %count, %window : i32
+  %skip = scalar.subi %count, %retained : i32
+  %first_position = scalar.addi %start, %skip : i32
+  %absolute = scalar.addi %first_position, %row32 : i32
+  %pos = scf.select %active, %absolute, %nil : i32
+  %leader = index.cmp eq, %frequency, %zero : index
+  scf.if %leader {
+    view.store %pos, %out[%row] : i32, view<2048xi32>
+  }
+  %float_pos = scalar.sitofp %pos : i32 to f32
+  %inv = view.load %inv_freq[%frequency] : view<64xf32> -> f32
+  %radians = scalar.mulf %float_pos, %inv : f32
+  %inverse_period = scalar.constant 0.15915494309189535 : f32
+  %half = scalar.constant 0.5 : f32
+  %turns_plus_half = scalar.fmaf %radians, %inverse_period, %half : f32
+  %turns = scalar.floorf %turns_plus_half : f32
+  %minus_turns = scalar.negf %turns : f32
+  %period_high = scalar.constant 6.2831854820251465 : f32
+  %period_low = scalar.constant -1.7484556025237907e-7 : f32
+  %remainder = scalar.fmaf %minus_turns, %period_high, %radians : f32
+  %reduced = scalar.fmaf %minus_turns, %period_low, %remainder : f32
+  %cosine = scalar.cosf<afn> %reduced : f32
+  %sine = scalar.sinf<afn> %reduced : f32
+  view.store %cosine, %phase[%row, 0, %frequency] : f32, view<2048x2x64xf32>
+  view.store %sine, %phase[%row, 1, %frequency] : f32, view<2048x2x64xf32>
+  kernel.return
+}
+
+// @dflash prompt_2048

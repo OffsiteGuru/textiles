@@ -26,6 +26,8 @@ def main():
     card_path = dest / "model.json"
     card = json.loads(card_path.read_text())
     origins = card["origins"]
+    # The standard source export never references the optional DFlash2 tensors.
+    origins.pop("dflash", None)
     if args.variant == "abliterated":
         card["model"]["name"] += " (abliterated)"
     for key in ("prepared", "checkpoint"):
