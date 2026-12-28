@@ -547,7 +547,7 @@
    kernel.launch @nemo_snapshot(%t3, %t5) : (buffer, buffer)
    %t276b = index.constant 16384 : offset
    %t276 = buffer.alloca<global> align(256) %t276b : buffer
-@@ -170331,6 +170567,7 @@
+@@ -170340,6 +170576,7 @@
    kernel.launch @nemo_write(%t3, %t13, %w316, %w317) : (buffer, buffer, view<6xi8>, view<6xi8>)
  
    kernel.launch @step_readnorm(%t3, %w318, %w319, %t9) : (buffer, view<6xi8>, view<6144xi8>, buffer)
@@ -555,7 +555,7 @@
    kernel.launch @nemo_snapshot(%t3, %t5) : (buffer, buffer)
    %t1332b = index.constant 16384 : offset
    %t1332 = buffer.alloca<global> align(256) %t1332b : buffer
-@@ -171491,6 +171728,7 @@
+@@ -171504,6 +171741,7 @@
    kernel.launch @nemo_write(%t3, %t13, %w604, %w605) : (buffer, buffer, view<6xi8>, view<6xi8>)
  
    kernel.launch @step_readnorm(%t3, %w606, %w607, %t9) : (buffer, view<6xi8>, view<6144xi8>, buffer)
@@ -563,7 +563,7 @@
    kernel.launch @nemo_snapshot(%t3, %t5) : (buffer, buffer)
    %t2528b = index.constant 16384 : offset
    %t2528 = buffer.alloca<global> align(256) %t2528b : buffer
-@@ -172651,6 +172889,7 @@
+@@ -172668,6 +172906,7 @@
    kernel.launch @nemo_write(%t3, %t13, %w892, %w893) : (buffer, buffer, view<6xi8>, view<6xi8>)
  
    kernel.launch @step_readnorm(%t3, %w894, %w895, %t9) : (buffer, view<6xi8>, view<6144xi8>, buffer)
@@ -571,7 +571,7 @@
    kernel.launch @nemo_snapshot(%t3, %t5) : (buffer, buffer)
    %t3724b = index.constant 16384 : offset
    %t3724 = buffer.alloca<global> align(256) %t3724b : buffer
-@@ -173539,6 +173778,13 @@
+@@ -173560,6 +173799,13 @@
    kernel.launch @nemo_write(%t3, %t13, %w1107, %w1108) : (buffer, buffer, view<6xi8>, view<6xi8>)
  
    kernel.launch @step_readnorm(%t3, %w1109, %w1110, %t9) : (buffer, view<6xi8>, view<6144xi8>, buffer)
@@ -585,7 +585,7 @@
  
    kernel.launch @q4_linear_262144x3072(%t9, %w1111, %adv_log) : (buffer, view<521162752xi8>, buffer)
    kernel.launch @spec_export_1(%t9, %residual) : (buffer, buffer)
-@@ -173724,7 +173970,32 @@
+@@ -173745,7 +173991,32 @@
    %a4_t262 = buffer.alloca<global> align(256) %a4_t262b : buffer
    kernel.launch @v4_gdp_norm(%a4_t256, %a4_t252, %w60, %a4_t262) : (buffer, buffer, view<3072xi8>, buffer)
    kernel.launch @v4_q4_linear_3072x1536(%a4_t262, %w61, %a4_t13) : (buffer, view<2654208xi8>, buffer)
@@ -618,7 +618,7 @@
    %a4_t276b = index.constant 65536 : offset
    %a4_t276 = buffer.alloca<global> align(256) %a4_t276b : buffer
    %a4_t280b = index.constant 4096 : offset
-@@ -174430,6 +174701,7 @@
+@@ -174451,6 +174722,7 @@
    kernel.launch @v4_gdp_norm(%a4_t1312, %a4_t1308, %w314, %a4_t1318) : (buffer, buffer, view<3072xi8>, buffer)
    kernel.launch @v4_q4_linear_3072x1536(%a4_t1318, %w315, %a4_t13) : (buffer, view<2654208xi8>, buffer)
    kernel.launch @v4_res_dual(%a4_t3, %a4_t13, %w316, %w317, %w318, %w319, %a4_t9, %a4_t5) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer)
@@ -626,7 +626,7 @@
    %a4_t1332b = index.constant 65536 : offset
    %a4_t1332 = buffer.alloca<global> align(256) %a4_t1332b : buffer
    %a4_t1336b = index.constant 4096 : offset
-@@ -175222,6 +175494,7 @@
+@@ -175243,6 +175515,7 @@
    kernel.launch @v4_gdp_norm(%a4_t2508, %a4_t2504, %w602, %a4_t2514) : (buffer, buffer, view<3072xi8>, buffer)
    kernel.launch @v4_q4_linear_3072x1536(%a4_t2514, %w603, %a4_t13) : (buffer, view<2654208xi8>, buffer)
    kernel.launch @v4_res_dual(%a4_t3, %a4_t13, %w604, %w605, %w606, %w607, %a4_t9, %a4_t5) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer)
@@ -634,7 +634,7 @@
    %a4_t2528b = index.constant 65536 : offset
    %a4_t2528 = buffer.alloca<global> align(256) %a4_t2528b : buffer
    %a4_t2532b = index.constant 4096 : offset
-@@ -176014,6 +176287,7 @@
+@@ -176035,6 +176308,7 @@
    kernel.launch @v4_gdp_norm(%a4_t3704, %a4_t3700, %w890, %a4_t3710) : (buffer, buffer, view<3072xi8>, buffer)
    kernel.launch @v4_q4_linear_3072x1536(%a4_t3710, %w891, %a4_t13) : (buffer, view<2654208xi8>, buffer)
    kernel.launch @v4_res_dual(%a4_t3, %a4_t13, %w892, %w893, %w894, %w895, %a4_t9, %a4_t5) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer)
@@ -642,7 +642,7 @@
    %a4_t3724b = index.constant 65536 : offset
    %a4_t3724 = buffer.alloca<global> align(256) %a4_t3724b : buffer
    %a4_t3728b = index.constant 4096 : offset
-@@ -176610,6 +176884,13 @@
+@@ -176631,6 +176905,13 @@
    kernel.launch @v4_q4_linear_12288x3072_act(%a4_t9, %w1105, %a4_t4593) : (buffer, view<21233664xi8>, buffer)
    kernel.launch @v4_q4_linear_3072x12288_round(%a4_t4593, %w1106, %a4_t13) : (buffer, view<21233664xi8>, buffer)
    kernel.launch @v4_res_write(%a4_t3, %a4_t13, %w1107, %w1108, %w1109, %w1110, %a4_t9) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer)
@@ -656,7 +656,7 @@
    %a4_predh_b = index.constant 49152 : offset
    %a4_predh = buffer.alloca<global> align(256) %a4_predh_b : buffer
    kernel.launch @advance_gather_last_4(%metadata, %a4_t9, %a4_predh) : (buffer, buffer, buffer)
-@@ -176801,7 +177082,32 @@
+@@ -176822,7 +177103,32 @@
    %a8_t262 = buffer.alloca<global> align(256) %a8_t262b : buffer
    kernel.launch @v8_gdp_norm(%a8_t256, %a8_t252, %w60, %a8_t262) : (buffer, buffer, view<3072xi8>, buffer)
    kernel.launch @v8_q4_linear_3072x1536(%a8_t262, %w61, %a8_t13) : (buffer, view<2654208xi8>, buffer)
@@ -689,7 +689,7 @@
    %a8_t276b = index.constant 131072 : offset
    %a8_t276 = buffer.alloca<global> align(256) %a8_t276b : buffer
    %a8_t280b = index.constant 8192 : offset
-@@ -177575,6 +177881,7 @@
+@@ -177596,6 +177902,7 @@
    kernel.launch @v8_gdp_norm(%a8_t1312, %a8_t1308, %w314, %a8_t1318) : (buffer, buffer, view<3072xi8>, buffer)
    kernel.launch @v8_q4_linear_3072x1536(%a8_t1318, %w315, %a8_t13) : (buffer, view<2654208xi8>, buffer)
    kernel.launch @v8_res_dual(%a8_t3, %a8_t13, %w316, %w317, %w318, %w319, %a8_t9, %a8_t5) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer)
@@ -697,7 +697,7 @@
    %a8_t1332b = index.constant 131072 : offset
    %a8_t1332 = buffer.alloca<global> align(256) %a8_t1332b : buffer
    %a8_t1336b = index.constant 8192 : offset
-@@ -178443,6 +178750,7 @@
+@@ -178464,6 +178771,7 @@
    kernel.launch @v8_gdp_norm(%a8_t2508, %a8_t2504, %w602, %a8_t2514) : (buffer, buffer, view<3072xi8>, buffer)
    kernel.launch @v8_q4_linear_3072x1536(%a8_t2514, %w603, %a8_t13) : (buffer, view<2654208xi8>, buffer)
    kernel.launch @v8_res_dual(%a8_t3, %a8_t13, %w604, %w605, %w606, %w607, %a8_t9, %a8_t5) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer)
@@ -705,7 +705,7 @@
    %a8_t2528b = index.constant 131072 : offset
    %a8_t2528 = buffer.alloca<global> align(256) %a8_t2528b : buffer
    %a8_t2532b = index.constant 8192 : offset
-@@ -179311,6 +179619,7 @@
+@@ -179332,6 +179640,7 @@
    kernel.launch @v8_gdp_norm(%a8_t3704, %a8_t3700, %w890, %a8_t3710) : (buffer, buffer, view<3072xi8>, buffer)
    kernel.launch @v8_q4_linear_3072x1536(%a8_t3710, %w891, %a8_t13) : (buffer, view<2654208xi8>, buffer)
    kernel.launch @v8_res_dual(%a8_t3, %a8_t13, %w892, %w893, %w894, %w895, %a8_t9, %a8_t5) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer)
@@ -713,7 +713,7 @@
    %a8_t3724b = index.constant 131072 : offset
    %a8_t3724 = buffer.alloca<global> align(256) %a8_t3724b : buffer
    %a8_t3728b = index.constant 8192 : offset
-@@ -179961,6 +180270,13 @@
+@@ -179982,6 +180291,13 @@
    kernel.launch @v8_q4_linear_12288x3072_act(%a8_t9, %w1105, %a8_t4593) : (buffer, view<21233664xi8>, buffer)
    kernel.launch @v8_q4_linear_3072x12288_round(%a8_t4593, %w1106, %a8_t13) : (buffer, view<21233664xi8>, buffer)
    kernel.launch @v8_res_write(%a8_t3, %a8_t13, %w1107, %w1108, %w1109, %w1110, %a8_t9) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer)
@@ -727,7 +727,7 @@
    %a8_predh_b = index.constant 98304 : offset
    %a8_predh = buffer.alloca<global> align(256) %a8_predh_b : buffer
    kernel.launch @advance_gather_last_8(%metadata, %a8_t9, %a8_predh) : (buffer, buffer, buffer)
-@@ -179980,7 +180296,7 @@
+@@ -180001,7 +180317,7 @@
    %pp_right_meta = buffer.alloca<global> align(256) %pp_right_meta_sz : buffer
    %pp_joint_meta_sz = index.constant 24 : offset
    %pp_joint_meta = buffer.alloca<global> align(256) %pp_joint_meta_sz : buffer
@@ -736,7 +736,7 @@
    %panel_hidden = buffer.view %residual[%panel_offset] : buffer -> view<50331648xi8>
    %pp_zero = index.constant 0 : offset
    %panel0 = index.constant 0 : index
-@@ -180557,7 +180873,32 @@
+@@ -180578,7 +180894,32 @@
    %left_apf_pref_t262 = buffer.alloca<global> align(256) %left_apf_pref_t262b : buffer
    kernel.launch @batch_gdp_norm_pack(%left_apf_pref_t256, %left_apf_pref_t252, %w60, %left_apf_dense64_x, %left_apf_tmeta, %pp_left_meta) : (buffer, buffer, view<3072xi8>, buffer, buffer, buffer)
    kernel.launch @pp_linear_3072x1536_2048(%left_apf_dense64_x, %w61bf, %left_apf_pref_t13, %left_apf_tmeta) : (buffer, view<9437184xi8>, buffer, buffer)
@@ -769,7 +769,7 @@
    %left_apf_pref_t276b = index.constant 33554432 : offset
    %left_apf_pref_t276 = buffer.alloca<global> align(256) %left_apf_pref_t276b : buffer
    %left_apf_slice462off = index.constant 0 : offset
-@@ -181219,7 +181560,32 @@
+@@ -181240,7 +181581,32 @@
    %right_apf_pref_t262 = buffer.alloca<global> align(256) %right_apf_pref_t262b : buffer
    kernel.launch @batch_gdp_norm_pack(%right_apf_pref_t256, %right_apf_pref_t252, %w60, %right_apf_dense64_x, %right_apf_tmeta, %pp_right_meta) : (buffer, buffer, view<3072xi8>, buffer, buffer, buffer)
    kernel.launch @pp_linear_3072x1536_2048(%right_apf_dense64_x, %w61bf, %right_apf_pref_t13, %right_apf_tmeta) : (buffer, view<9437184xi8>, buffer, buffer)
@@ -802,7 +802,7 @@
    %right_apf_pref_t276b = index.constant 33554432 : offset
    %right_apf_pref_t276 = buffer.alloca<global> align(256) %right_apf_pref_t276b : buffer
    %right_apf_slice462off = index.constant 0 : offset
-@@ -183161,6 +183527,7 @@
+@@ -183182,6 +183548,7 @@
    kernel.launch @batch_gdp_norm_pack(%left_apf_pref_t1312, %left_apf_pref_t1308, %w314, %left_apf_dense64_x, %left_apf_tmeta, %pp_left_meta) : (buffer, buffer, view<3072xi8>, buffer, buffer, buffer)
    kernel.launch @pp_linear_3072x1536_2048(%left_apf_dense64_x, %w315bf, %left_apf_pref_t13, %left_apf_tmeta) : (buffer, view<9437184xi8>, buffer, buffer)
    kernel.launch @pp_res_write_both(%left_apf_pref_t3, %left_apf_pref_t13, %w316, %w317, %w318, %w319, %left_apf_pref_t9, %left_apf_dense64_x, %left_apf_tmeta) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer, buffer)
@@ -810,7 +810,7 @@
    %left_apf_pref_t1332b = index.constant 33554432 : offset
    %left_apf_pref_t1332 = buffer.alloca<global> align(256) %left_apf_pref_t1332b : buffer
    %left_apf_slice1742off = index.constant 0 : offset
-@@ -183340,6 +183707,7 @@
+@@ -183361,6 +183728,7 @@
    kernel.launch @batch_gdp_norm_pack(%right_apf_pref_t1312, %right_apf_pref_t1308, %w314, %right_apf_dense64_x, %right_apf_tmeta, %pp_right_meta) : (buffer, buffer, view<3072xi8>, buffer, buffer, buffer)
    kernel.launch @pp_linear_3072x1536_2048(%right_apf_dense64_x, %w315bf, %right_apf_pref_t13, %right_apf_tmeta) : (buffer, view<9437184xi8>, buffer, buffer)
    kernel.launch @pp_res_write_both(%right_apf_pref_t3, %right_apf_pref_t13, %w316, %w317, %w318, %w319, %right_apf_pref_t9, %right_apf_dense64_x, %right_apf_tmeta) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer, buffer)
@@ -818,7 +818,7 @@
    %right_apf_pref_t1332b = index.constant 33554432 : offset
    %right_apf_pref_t1332 = buffer.alloca<global> align(256) %right_apf_pref_t1332b : buffer
    %right_apf_slice1742off = index.constant 0 : offset
-@@ -185545,6 +185913,7 @@
+@@ -185566,6 +185934,7 @@
    kernel.launch @batch_gdp_norm_pack(%left_apf_pref_t2508, %left_apf_pref_t2504, %w602, %left_apf_dense64_x, %left_apf_tmeta, %pp_left_meta) : (buffer, buffer, view<3072xi8>, buffer, buffer, buffer)
    kernel.launch @pp_linear_3072x1536_2048(%left_apf_dense64_x, %w603bf, %left_apf_pref_t13, %left_apf_tmeta) : (buffer, view<9437184xi8>, buffer, buffer)
    kernel.launch @pp_res_write_both(%left_apf_pref_t3, %left_apf_pref_t13, %w604, %w605, %w606, %w607, %left_apf_pref_t9, %left_apf_dense64_x, %left_apf_tmeta) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer, buffer)
@@ -826,7 +826,7 @@
    %left_apf_pref_t2528b = index.constant 33554432 : offset
    %left_apf_pref_t2528 = buffer.alloca<global> align(256) %left_apf_pref_t2528b : buffer
    %left_apf_slice3166off = index.constant 0 : offset
-@@ -185724,6 +186093,7 @@
+@@ -185745,6 +186114,7 @@
    kernel.launch @batch_gdp_norm_pack(%right_apf_pref_t2508, %right_apf_pref_t2504, %w602, %right_apf_dense64_x, %right_apf_tmeta, %pp_right_meta) : (buffer, buffer, view<3072xi8>, buffer, buffer, buffer)
    kernel.launch @pp_linear_3072x1536_2048(%right_apf_dense64_x, %w603bf, %right_apf_pref_t13, %right_apf_tmeta) : (buffer, view<9437184xi8>, buffer, buffer)
    kernel.launch @pp_res_write_both(%right_apf_pref_t3, %right_apf_pref_t13, %w604, %w605, %w606, %w607, %right_apf_pref_t9, %right_apf_dense64_x, %right_apf_tmeta) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer, buffer)
@@ -834,7 +834,7 @@
    %right_apf_pref_t2528b = index.constant 33554432 : offset
    %right_apf_pref_t2528 = buffer.alloca<global> align(256) %right_apf_pref_t2528b : buffer
    %right_apf_slice3166off = index.constant 0 : offset
-@@ -187929,6 +188299,7 @@
+@@ -187950,6 +188320,7 @@
    kernel.launch @batch_gdp_norm_pack(%left_apf_pref_t3704, %left_apf_pref_t3700, %w890, %left_apf_dense64_x, %left_apf_tmeta, %pp_left_meta) : (buffer, buffer, view<3072xi8>, buffer, buffer, buffer)
    kernel.launch @pp_linear_3072x1536_2048(%left_apf_dense64_x, %w891bf, %left_apf_pref_t13, %left_apf_tmeta) : (buffer, view<9437184xi8>, buffer, buffer)
    kernel.launch @pp_res_write_both(%left_apf_pref_t3, %left_apf_pref_t13, %w892, %w893, %w894, %w895, %left_apf_pref_t9, %left_apf_dense64_x, %left_apf_tmeta) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer, buffer)
@@ -842,7 +842,7 @@
    %left_apf_pref_t3724b = index.constant 33554432 : offset
    %left_apf_pref_t3724 = buffer.alloca<global> align(256) %left_apf_pref_t3724b : buffer
    %left_apf_slice4590off = index.constant 0 : offset
-@@ -188108,6 +188479,7 @@
+@@ -188129,6 +188500,7 @@
    kernel.launch @batch_gdp_norm_pack(%right_apf_pref_t3704, %right_apf_pref_t3700, %w890, %right_apf_dense64_x, %right_apf_tmeta, %pp_right_meta) : (buffer, buffer, view<3072xi8>, buffer, buffer, buffer)
    kernel.launch @pp_linear_3072x1536_2048(%right_apf_dense64_x, %w891bf, %right_apf_pref_t13, %right_apf_tmeta) : (buffer, view<9437184xi8>, buffer, buffer)
    kernel.launch @pp_res_write_both(%right_apf_pref_t3, %right_apf_pref_t13, %w892, %w893, %w894, %w895, %right_apf_pref_t9, %right_apf_dense64_x, %right_apf_tmeta) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer, buffer)
@@ -850,7 +850,7 @@
    %right_apf_pref_t3724b = index.constant 33554432 : offset
    %right_apf_pref_t3724 = buffer.alloca<global> align(256) %right_apf_pref_t3724b : buffer
    %right_apf_slice4590off = index.constant 0 : offset
-@@ -189611,6 +189983,13 @@
+@@ -189632,6 +190004,13 @@
    kernel.launch @pp_linear_3072x12288_2048(%left_apf_act_pack_x, %w1106bf, %left_apf_pref_t4595, %left_apf_tmeta) : (buffer, view<75497472xi8>, buffer, buffer)
    kernel.launch @pp_final_residual(%left_apf_pref_t3, %left_apf_pref_t4595, %w1107, %w1108, %w1109, %left_apf_pref_t7) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, buffer)
    kernel.launch @pp_nemo_norm_3072(%left_apf_pref_t7, %w1110, %left_apf_pref_t9) : (buffer, view<6144xi8>, buffer)
@@ -864,7 +864,7 @@
    kernel.launch @opt_pp_res_write_add_pack_only_bf16(%right_apf_pref_t3, %right_apf_pref_t4367, %right_apf_pref_t4411, %w1061, %w1062, %w1063, %w1064, %right_apf_dense64_x, %right_apf_tmeta, %right_apf_pref_t13, %w1044, %w1045) : (buffer, buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer, buffer, view<6xi8>, view<6xi8>)
    %right_apf_pref_t4430b = index.constant 50331648 : offset
    %right_apf_pref_t4430 = buffer.alloca<global> align(256) %right_apf_pref_t4430b : buffer
-@@ -189789,6 +190168,13 @@
+@@ -189810,6 +190189,13 @@
    kernel.launch @pp_linear_3072x12288_2048(%right_apf_act_pack_x, %w1106bf, %right_apf_pref_t4595, %right_apf_tmeta) : (buffer, view<75497472xi8>, buffer, buffer)
    kernel.launch @pp_final_residual(%right_apf_pref_t3, %right_apf_pref_t4595, %w1107, %w1108, %w1109, %right_apf_pref_t7) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, buffer)
    kernel.launch @pp_nemo_norm_3072(%right_apf_pref_t7, %w1110, %right_apf_pref_t9) : (buffer, view<6144xi8>, buffer)
@@ -878,7 +878,7 @@
    %apf_predh_b = index.constant 196608 : offset
    %apf_predh = buffer.alloca<global> align(256) %apf_predh_b : buffer
    kernel.launch @advance_gather_last_8192(%metadata, %left_apf_pref_t9, %right_apf_pref_t9, %apf_predh) : (buffer, buffer, buffer, buffer)
-@@ -190348,7 +190734,32 @@
+@@ -190369,7 +190755,32 @@
    %apf_pref_t262 = buffer.alloca<global> align(256) %apf_pref_t262b : buffer
    kernel.launch @batch_gdp_norm_pack(%apf_pref_t256, %apf_pref_t252, %w60, %apf_dense64_x, %apf_tmeta, %metadata) : (buffer, buffer, view<3072xi8>, buffer, buffer, buffer)
    kernel.launch @pp_linear_3072x1536_2048(%apf_dense64_x, %w61bf, %apf_pref_t13, %apf_tmeta) : (buffer, view<9437184xi8>, buffer, buffer)
@@ -911,7 +911,7 @@
    %apf_pref_t276b = index.constant 33554432 : offset
    %apf_pref_t276 = buffer.alloca<global> align(256) %apf_pref_t276b : buffer
    %apf_slice462off = index.constant 0 : offset
-@@ -191451,6 +191862,7 @@
+@@ -191472,6 +191883,7 @@
    kernel.launch @batch_gdp_norm_pack(%apf_pref_t1312, %apf_pref_t1308, %w314, %apf_dense64_x, %apf_tmeta, %metadata) : (buffer, buffer, view<3072xi8>, buffer, buffer, buffer)
    kernel.launch @pp_linear_3072x1536_2048(%apf_dense64_x, %w315bf, %apf_pref_t13, %apf_tmeta) : (buffer, view<9437184xi8>, buffer, buffer)
    kernel.launch @pp_res_write_both(%apf_pref_t3, %apf_pref_t13, %w316, %w317, %w318, %w319, %apf_pref_t9, %apf_dense64_x, %apf_tmeta) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer, buffer)
@@ -919,7 +919,7 @@
    %apf_pref_t1332b = index.constant 33554432 : offset
    %apf_pref_t1332 = buffer.alloca<global> align(256) %apf_pref_t1332b : buffer
    %apf_slice1742off = index.constant 0 : offset
-@@ -192691,6 +193103,7 @@
+@@ -192712,6 +193124,7 @@
    kernel.launch @batch_gdp_norm_pack(%apf_pref_t2508, %apf_pref_t2504, %w602, %apf_dense64_x, %apf_tmeta, %metadata) : (buffer, buffer, view<3072xi8>, buffer, buffer, buffer)
    kernel.launch @pp_linear_3072x1536_2048(%apf_dense64_x, %w603bf, %apf_pref_t13, %apf_tmeta) : (buffer, view<9437184xi8>, buffer, buffer)
    kernel.launch @pp_res_write_both(%apf_pref_t3, %apf_pref_t13, %w604, %w605, %w606, %w607, %apf_pref_t9, %apf_dense64_x, %apf_tmeta) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer, buffer)
@@ -927,7 +927,7 @@
    %apf_pref_t2528b = index.constant 33554432 : offset
    %apf_pref_t2528 = buffer.alloca<global> align(256) %apf_pref_t2528b : buffer
    %apf_slice3166off = index.constant 0 : offset
-@@ -193931,6 +194344,7 @@
+@@ -193952,6 +194365,7 @@
    kernel.launch @batch_gdp_norm_pack(%apf_pref_t3704, %apf_pref_t3700, %w890, %apf_dense64_x, %apf_tmeta, %metadata) : (buffer, buffer, view<3072xi8>, buffer, buffer, buffer)
    kernel.launch @pp_linear_3072x1536_2048(%apf_dense64_x, %w891bf, %apf_pref_t13, %apf_tmeta) : (buffer, view<9437184xi8>, buffer, buffer)
    kernel.launch @pp_res_write_both(%apf_pref_t3, %apf_pref_t13, %w892, %w893, %w894, %w895, %apf_pref_t9, %apf_dense64_x, %apf_tmeta) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, buffer, buffer)
@@ -935,7 +935,7 @@
    %apf_pref_t3724b = index.constant 33554432 : offset
    %apf_pref_t3724 = buffer.alloca<global> align(256) %apf_pref_t3724b : buffer
    %apf_slice4590off = index.constant 0 : offset
-@@ -194873,6 +195287,13 @@
+@@ -194894,6 +195308,13 @@
    kernel.launch @pp_linear_3072x12288_2048(%apf_act_pack_x, %w1106bf, %apf_pref_t4595, %apf_tmeta) : (buffer, view<75497472xi8>, buffer, buffer)
    kernel.launch @pp_final_residual(%apf_pref_t3, %apf_pref_t4595, %w1107, %w1108, %w1109, %apf_pref_t7) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, buffer)
    kernel.launch @pp_nemo_norm_3072(%apf_pref_t7, %w1110, %apf_pref_t9) : (buffer, view<6144xi8>, buffer)
@@ -949,7 +949,7 @@
    %apf_predh_b = index.constant 196608 : offset
    %apf_predh = buffer.alloca<global> align(256) %apf_predh_b : buffer
    kernel.launch @advance_gather_last_4096(%metadata, %apf_pref_t9, %apf_predh) : (buffer, buffer, buffer)
-@@ -247323,7 +247744,19 @@
+@@ -248255,7 +248676,19 @@
  
  // === END WAVE 17B V32C KERNELS ===
  
@@ -969,7 +969,7 @@
    %kv_pool = config.get @llm.pool : index
    kernel.launch @recurrent_fork(%metadata, %origins, %arena) : (buffer, buffer, buffer)
    %w0 = command.parameter %weights, "tok_embeddings.weight" : view<1610612736xi8>
-@@ -255545,7 +255978,15 @@
+@@ -256477,7 +256910,15 @@
    %v8_pairs = buffer.alloca<global> align(256) %v8_pairs_b : buffer
    %v8_plan_b = index.constant 3200 : offset
    %v8_plan = buffer.alloca<global> align(256) %v8_plan_b : buffer
@@ -985,7 +985,7 @@
    %v8_t0b = index.constant 32 : offset
    %v8_t0 = buffer.alloca<global> align(256) %v8_t0b : buffer
    %v8_t3b = index.constant 294912 : offset
-@@ -255733,6 +256174,7 @@
+@@ -256665,6 +257106,7 @@
      kernel.launch @v8c_q4_linear_3072x1536(%v8_t262, %w61, %v8_pm, %v8_t13) : (buffer, view<2654208xi8>, buffer, buffer)
    }
    kernel.launch @v8c_res_dual_snap(%v8_t3, %v8_t13, %w62, %w63, %w64, %w65, %v8_t9, %w74, %w75, %v8_t11, %v8_pm) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, view<6xi8>, view<6144xi8>, buffer, buffer)
@@ -993,7 +993,7 @@
    %v8_t276b = index.constant 131072 : offset
    %v8_t276 = buffer.alloca<global> align(256) %v8_t276b : buffer
    %v8_t280b = index.constant 8192 : offset
-@@ -255837,9 +256279,9 @@
+@@ -256778,9 +257220,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w78, %v8_t334, %w80, %v8_t348, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1005,7 +1005,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t356, %v8_t338, %w85, %v8_t370, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t370, %w86, %v8_pm, %v8_t365) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -255943,9 +256385,9 @@
+@@ -256884,9 +257326,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w112, %v8_t474, %w114, %v8_t488, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1017,7 +1017,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t496, %v8_t478, %w119, %v8_t510, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t510, %w120, %v8_pm, %v8_t505) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -256049,9 +256491,9 @@
+@@ -256990,9 +257432,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w146, %v8_t614, %w148, %v8_t628, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1029,7 +1029,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t636, %v8_t618, %w153, %v8_t650, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t650, %w154, %v8_pm, %v8_t645) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -256210,9 +256652,9 @@
+@@ -257153,9 +257595,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w188, %v8_t792, %w190, %v8_t806, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1041,7 +1041,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t814, %v8_t796, %w195, %v8_t828, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t828, %w196, %v8_pm, %v8_t823) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -256316,9 +256758,9 @@
+@@ -257259,9 +257701,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w222, %v8_t932, %w224, %v8_t946, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1053,7 +1053,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t954, %v8_t936, %w229, %v8_t968, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t968, %w230, %v8_pm, %v8_t963) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -256422,9 +256864,9 @@
+@@ -257365,9 +257807,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w256, %v8_t1072, %w258, %v8_t1086, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1065,7 +1065,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t1094, %v8_t1076, %w263, %v8_t1108, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t1108, %w264, %v8_pm, %v8_t1103) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -256528,9 +256970,9 @@
+@@ -257471,9 +257913,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w290, %v8_t1212, %w292, %v8_t1226, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1077,7 +1077,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t1234, %v8_t1216, %w297, %v8_t1248, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t1248, %w298, %v8_pm, %v8_t1243) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -256585,6 +257027,7 @@
+@@ -257528,6 +257970,7 @@
      kernel.launch @v8c_q4_linear_3072x1536(%v8_t1318, %w315, %v8_pm, %v8_t13) : (buffer, view<2654208xi8>, buffer, buffer)
    }
    kernel.launch @v8c_res_dual_snap(%v8_t3, %v8_t13, %w316, %w317, %w318, %w319, %v8_t9, %w328, %w329, %v8_t11, %v8_pm) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, view<6xi8>, view<6144xi8>, buffer, buffer)
@@ -1085,7 +1085,7 @@
    %v8_t1332b = index.constant 131072 : offset
    %v8_t1332 = buffer.alloca<global> align(256) %v8_t1332b : buffer
    %v8_t1336b = index.constant 8192 : offset
-@@ -256689,9 +257132,9 @@
+@@ -257634,9 +258077,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w332, %v8_t1390, %w334, %v8_t1404, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1097,7 +1097,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t1412, %v8_t1394, %w339, %v8_t1426, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t1426, %w340, %v8_pm, %v8_t1421) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -256795,9 +257238,9 @@
+@@ -257740,9 +258183,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w366, %v8_t1530, %w368, %v8_t1544, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1109,7 +1109,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t1552, %v8_t1534, %w373, %v8_t1566, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t1566, %w374, %v8_pm, %v8_t1561) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -256901,9 +257344,9 @@
+@@ -257846,9 +258289,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w400, %v8_t1670, %w402, %v8_t1684, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1121,7 +1121,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t1692, %v8_t1674, %w407, %v8_t1706, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t1706, %w408, %v8_pm, %v8_t1701) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -257007,9 +257450,9 @@
+@@ -257952,9 +258395,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w434, %v8_t1810, %w436, %v8_t1824, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1133,7 +1133,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t1832, %v8_t1814, %w441, %v8_t1846, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t1846, %w442, %v8_pm, %v8_t1841) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -257168,9 +257611,9 @@
+@@ -258115,9 +258558,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w476, %v8_t1988, %w478, %v8_t2002, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1145,7 +1145,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t2010, %v8_t1992, %w483, %v8_t2024, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t2024, %w484, %v8_pm, %v8_t2019) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -257274,9 +257717,9 @@
+@@ -258221,9 +258664,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w510, %v8_t2128, %w512, %v8_t2142, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1157,7 +1157,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t2150, %v8_t2132, %w517, %v8_t2164, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t2164, %w518, %v8_pm, %v8_t2159) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -257380,9 +257823,9 @@
+@@ -258327,9 +258770,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w544, %v8_t2268, %w546, %v8_t2282, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1169,7 +1169,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t2290, %v8_t2272, %w551, %v8_t2304, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t2304, %w552, %v8_pm, %v8_t2299) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -257486,9 +257929,9 @@
+@@ -258433,9 +258876,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w578, %v8_t2408, %w580, %v8_t2422, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1181,7 +1181,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t2430, %v8_t2412, %w585, %v8_t2444, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t2444, %w586, %v8_pm, %v8_t2439) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -257543,6 +257986,7 @@
+@@ -258490,6 +258933,7 @@
      kernel.launch @v8c_q4_linear_3072x1536(%v8_t2514, %w603, %v8_pm, %v8_t13) : (buffer, view<2654208xi8>, buffer, buffer)
    }
    kernel.launch @v8c_res_dual_snap(%v8_t3, %v8_t13, %w604, %w605, %w606, %w607, %v8_t9, %w616, %w617, %v8_t11, %v8_pm) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, view<6xi8>, view<6144xi8>, buffer, buffer)
@@ -1189,7 +1189,7 @@
    %v8_t2528b = index.constant 131072 : offset
    %v8_t2528 = buffer.alloca<global> align(256) %v8_t2528b : buffer
    %v8_t2532b = index.constant 8192 : offset
-@@ -257647,9 +258091,9 @@
+@@ -258596,9 +259040,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w620, %v8_t2586, %w622, %v8_t2600, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1201,7 +1201,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t2608, %v8_t2590, %w627, %v8_t2622, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t2622, %w628, %v8_pm, %v8_t2617) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -257753,9 +258197,9 @@
+@@ -258702,9 +259146,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w654, %v8_t2726, %w656, %v8_t2740, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1213,7 +1213,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t2748, %v8_t2730, %w661, %v8_t2762, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t2762, %w662, %v8_pm, %v8_t2757) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -257859,9 +258303,9 @@
+@@ -258808,9 +259252,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w688, %v8_t2866, %w690, %v8_t2880, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1225,7 +1225,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t2888, %v8_t2870, %w695, %v8_t2902, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t2902, %w696, %v8_pm, %v8_t2897) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -257965,9 +258409,9 @@
+@@ -258914,9 +259358,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w722, %v8_t3006, %w724, %v8_t3020, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1237,7 +1237,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t3028, %v8_t3010, %w729, %v8_t3042, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t3042, %w730, %v8_pm, %v8_t3037) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -258126,9 +258570,9 @@
+@@ -259077,9 +259521,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w764, %v8_t3184, %w766, %v8_t3198, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1249,7 +1249,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t3206, %v8_t3188, %w771, %v8_t3220, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t3220, %w772, %v8_pm, %v8_t3215) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -258232,9 +258676,9 @@
+@@ -259183,9 +259627,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w798, %v8_t3324, %w800, %v8_t3338, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1261,7 +1261,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t3346, %v8_t3328, %w805, %v8_t3360, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t3360, %w806, %v8_pm, %v8_t3355) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -258338,9 +258782,9 @@
+@@ -259289,9 +259733,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w832, %v8_t3464, %w834, %v8_t3478, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1273,7 +1273,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t3486, %v8_t3468, %w839, %v8_t3500, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t3500, %w840, %v8_pm, %v8_t3495) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -258444,9 +258888,9 @@
+@@ -259395,9 +259839,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w866, %v8_t3604, %w868, %v8_t3618, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1285,7 +1285,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t3626, %v8_t3608, %w873, %v8_t3640, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t3640, %w874, %v8_pm, %v8_t3635) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -258501,6 +258945,7 @@
+@@ -259452,6 +259896,7 @@
      kernel.launch @v8c_q4_linear_3072x1536(%v8_t3710, %w891, %v8_pm, %v8_t13) : (buffer, view<2654208xi8>, buffer, buffer)
    }
    kernel.launch @v8c_res_dual_snap(%v8_t3, %v8_t13, %w892, %w893, %w894, %w895, %v8_t9, %w904, %w905, %v8_t11, %v8_pm) : (buffer, buffer, view<6xi8>, view<6xi8>, view<6xi8>, view<6144xi8>, buffer, view<6xi8>, view<6144xi8>, buffer, buffer)
@@ -1293,7 +1293,7 @@
    %v8_t3724b = index.constant 131072 : offset
    %v8_t3724 = buffer.alloca<global> align(256) %v8_t3724b : buffer
    %v8_t3728b = index.constant 8192 : offset
-@@ -258605,9 +259050,9 @@
+@@ -259558,9 +260003,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w908, %v8_t3782, %w910, %v8_t3796, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1305,7 +1305,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t3804, %v8_t3786, %w915, %v8_t3818, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t3818, %w916, %v8_pm, %v8_t3813) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -258711,9 +259156,9 @@
+@@ -259664,9 +260109,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w942, %v8_t3922, %w944, %v8_t3936, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1317,7 +1317,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t3944, %v8_t3926, %w949, %v8_t3958, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t3958, %w950, %v8_pm, %v8_t3953) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -258817,9 +259262,9 @@
+@@ -259770,9 +260215,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w976, %v8_t4062, %w978, %v8_t4076, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1329,7 +1329,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t4084, %v8_t4066, %w983, %v8_t4098, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t4098, %w984, %v8_pm, %v8_t4093) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -258978,9 +259423,9 @@
+@@ -259933,9 +260378,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w1018, %v8_t4240, %w1020, %v8_t4254, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1341,7 +1341,7 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t4262, %v8_t4244, %w1025, %v8_t4276, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t4276, %w1026, %v8_pm, %v8_t4271) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -259084,9 +259529,9 @@
+@@ -260039,9 +260484,9 @@
    }
    command.serial {
    kernel.launch @v8c_pre_512_768_round(%v8_t11, %w1052, %v8_t4380, %w1054, %v8_t4394, %v8_pm) : (buffer, view<884736xi8>, buffer, view<1327104xi8>, buffer, buffer)
@@ -1353,15 +1353,15 @@
    kernel.launch @v8c_moe_mix_norm_round(%v8_t4402, %v8_t4384, %w1059, %v8_t4416, %v8_pm) : (buffer, buffer, view<1536xi8>, buffer, buffer)
    scf.if %v8_use_wmma {
      kernel.launch @v8c_q4_linear_3072x768_wmma(%v8_t4416, %w1060, %v8_pm, %v8_t4411) : (buffer, view<1327104xi8>, buffer, buffer)
-@@ -259239,6 +259684,7 @@
+@@ -260210,6 +260655,7 @@
+     kernel.launch @v8c_q4_linear_262144x3072_wmma_fb[%v8_q1k_ctrl](%v8_t9, %w1111, %v8_pm, %v8_log) : [buffer](buffer, view<521162752xi8>, buffer, buffer)
    }
-   kernel.launch @nemo_verify_rows_c8(%metadata, %v8_pm, %v8_rows_meta) : (buffer, buffer, buffer)
    kernel.launch @v8c_spec_export(%v8_t9, %v8_raw, %residual) : (buffer, buffer, buffer)
 +  kernel.launch @dflash_packet_tap(%v8_t9, %df_staged, %df_tap4, %v8_pm) : (buffer, buffer, index, buffer)
    }
    %v8_part_b = index.constant 131072 : offset
    %v8_part = buffer.alloca<global> align(256) %v8_part_b : buffer
-@@ -259247,9 +259693,29 @@
+@@ -260218,9 +260664,29 @@
    kernel.launch @nemo_select[%v8_draws](%v8_draws, %v8_rows_meta, %v8_part, %v8_log, %v8_preds) : [index](index, buffer, buffer, buffer, buffer)
    kernel.launch @g_spec_accept_c8(%metadata, %v8_pm, %tokens, %v8_preds, %committed, %results) : (buffer, buffer, buffer, buffer, buffer, buffer)
    // [w7-dec-conc-commit]
@@ -1391,7 +1391,7 @@
    }
        } else {
          %ver_is16 = index.cmp ule, %ver_ntok, %ver_c16 : index
-@@ -270817,7 +271283,7 @@
+@@ -271834,7 +272300,7 @@
    kernel.launch @spec_commit_multi(%origins, %vpf_meta, %committed, %vpf_pairs, %arena, %vpf_pref_s29o) : (buffer, buffer, buffer, buffer, buffer, offset)
    kernel.launch @ctx_verify_8(%vpf_log, %vpf_meta, %committed, %vpf_pmap, %residual) : (buffer, buffer, buffer, buffer, buffer)
    kernel.launch @vpf_restore_committed(%metadata, %committed) : (buffer, buffer)
@@ -1400,7 +1400,7 @@
    %panel_hidden = buffer.view %residual[%panel_offset] : buffer -> view<50331648xi8>
    kernel.launch @vpf_scatter_export(%metadata, %vpf_meta, %vpf_pref_t9, %residual, %panel_hidden) : (buffer, buffer, buffer, buffer, view<50331648xi8>)
            }
-@@ -286935,7 +287401,7 @@
+@@ -287952,7 +288418,7 @@
  
  // === END WAVE 17B P16 KERNELS ===
  
@@ -1409,7 +1409,7 @@
    %kv_pool = config.get @llm.pool : index
    %w0 = command.parameter %r0, "tok_embeddings.weight" : view<1610612736xi8>
    %w1111 = command.parameter %r1, "aq.q4.output.weight" : view<521162752xi8>
-@@ -287092,7 +287558,7 @@
+@@ -288113,7 +288579,7 @@
    %p1_s4 = index.constant 4 : index
    %p1_s5 = index.constant 5 : index
    // --- Step 0 (draft[0] -> cur + 1, dpos = L - 1, h_prev = carry_hidden) ---
@@ -1418,7 +1418,7 @@
    kernel.launch @mtp_prep_1(%metadata, %p1_nm, %tokens, %w0, %carry, %p1_pos, %p1_row, %p1_d0, %p1_dh) : (buffer, buffer, buffer, view<1610612736xi8>, buffer, buffer, buffer, buffer, buffer)
    kernel.launch @mtp_norm2_concat_3072_1_g[%p1_row](%p1_d0, %mtp20, %p1_dh, %mtp21, %p1_d12, %p1_nm) : [buffer](buffer, view<6144xi8>, buffer, view<6144xi8>, buffer, buffer)
    kernel.launch @q4_linear_3072x6144_round_1_g[%p1_row](%p1_d12, %mtp18, %p1_d4, %p1_nm) : [buffer](buffer, view<10616832xi8>, buffer, buffer)
-@@ -287949,6 +288415,412 @@
+@@ -288979,6 +289445,412 @@
  }
  
  
@@ -1831,7 +1831,7 @@
  command.def public @llm_mtp_warm() launch(%r0: buffer, %r1: buffer, %r2: buffer, %r3: buffer, %r4: buffer, %r5: buffer, %r6: buffer, %target: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %carry: buffer, %tokens: buffer) {
    %kv_pool = config.get @llm.pool : index
    %w0 = command.parameter %r0, "tok_embeddings.weight" : view<1610612736xi8>
-@@ -287970,6 +288842,8 @@
+@@ -289000,6 +289872,8 @@
    %index_cache_off_u = index.constant 512 : offset
    %index_cache_off = index.scale %kv_pool, %index_cache_off_u : index, offset -> offset
    %width = config.get @llm.tokens : index
@@ -1840,7 +1840,7 @@
    %lim2 = index.constant 2 : index
    %lim4 = index.constant 4 : index
    %lim8 = index.constant 32 : index
-@@ -288095,24 +288969,43 @@
+@@ -289125,24 +289999,43 @@
    %wc_pm = buffer.alloca<global> align(256) %wc_pm_b : buffer
    %wc_ri_b = index.constant 16384 : offset
    %wc_ri = buffer.alloca<global> align(256) %wc_ri_b : buffer
@@ -1902,7 +1902,7 @@
    }
    command.concurrent {
      kernel.launch @dsa32_carry_proj_knorm(%origins, %wc_ri, %iw5, %iw6, %arena, %index_cache_off, %wc_pos, %wc_row, %wc_pm) : (buffer, buffer, view<256xi8>, view<256xi8>, buffer, offset, buffer, buffer, buffer)
-@@ -288216,7 +289109,7 @@
+@@ -289246,7 +290139,7 @@
    %pp_right_meta = buffer.alloca<global> align(256) %pp_right_meta_sz : buffer
    %pp_joint_meta_sz = index.constant 24 : offset
    %pp_joint_meta = buffer.alloca<global> align(256) %pp_joint_meta_sz : buffer
@@ -1911,7 +1911,7 @@
    %panel_hidden = buffer.view %target[%panel_offset] : buffer -> view<50331648xi8>
    %pp_zero = index.constant 0 : offset
    %panel0 = index.constant 0 : index
-@@ -288353,13 +289246,20 @@
+@@ -289383,13 +290276,20 @@
        }
      }
    }
