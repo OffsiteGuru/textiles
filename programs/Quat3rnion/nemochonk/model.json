@@ -36,7 +36,9 @@
       "kind": "text",
       "version": 1,
       "components": {
-        "image": {"version": 1}
+        "image": {
+          "version": 1
+        }
       }
     }
   },
@@ -200,6 +202,11 @@
                 {
                   "path": "parameter/aq.safetensors",
                   "format": "safetensors"
+                },
+                {
+                  "path": "parameter/ablit_r3.safetensors",
+                  "format": "safetensors",
+                  "origin": "parameter/ablit_r3.safetensors"
                 }
               ]
             },
@@ -215,7 +222,10 @@
           },
           "tokenizers": {
             "text": "tokenizer.json"
-          }
+          },
+          "x-adapters": [
+            "ablit"
+          ]
         }
       }
     }
